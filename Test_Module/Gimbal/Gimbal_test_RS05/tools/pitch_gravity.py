@@ -7,8 +7,8 @@
     python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/pitch_gravity.py
     pitch_gravity.py --low -28 --high 25 --speed 5 --bin 4
 - 电流用发给电机的总电流（速度环 + 现在的重力前馈），所以现在前馈给多少都不影响结果。
-- 匀速是电脑一点点改 pitch_deg（约每 10 ms 一步）：板子上的斜坡每一步一下子走完，速度前馈是一串很短的脉冲，
-  电流会带尖，所以每格取中位数。
+- 匀速是电脑一点点改 pitch_deg（约每 10 ms 一步）：板子上的斜坡有加速度限制，每一小步 10 ms 内走不完，
+  斜坡速度在扫描速度上下起伏（5°/s 时约 2.5~7.5°/s），速度前馈跟着起伏，电流会带纹波，所以每格取中位数。
 - 扫完回到开始时的目标。保护和 pid_step.py 一样（振荡、顶限幅 → 切模式 0）。csv 存在 %TEMP%/pid_step/。
 """
 

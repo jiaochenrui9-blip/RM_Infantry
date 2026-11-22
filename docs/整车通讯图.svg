@@ -77,9 +77,9 @@
   <text x="942" y="470" font-size="11" fill="#6d28d9" text-anchor="end">口 1</text>
   <text x="1092" y="470" font-size="11" fill="#6d28d9" text-anchor="end">口 2</text>
 
-  <text x="1130" y="462" font-size="12" fill="#334155">0x110：C 板 → F405 底盘指令，1 kHz</text>
+  <text x="1130" y="462" font-size="12" fill="#334155">0x110：C 板 → F405 底盘指令，100 Hz</text>
   <text x="1130" y="480" font-size="12" fill="#334155">RS05 指令 / 应答：扩展帧，各 1 kHz</text>
-  <text x="1130" y="498" font-size="12" fill="#334155">负载约 64%~78%，C 板发送邮箱每周期用满</text>
+  <text x="1130" y="498" font-size="12" fill="#334155">负载约 54%~65%；发 0x110 时邮箱用满</text>
   <text x="1130" y="516" font-size="12" fill="#334155">终端：F405 R11 + C 板板载 120 Ω</text>
   <text x="1130" y="534" font-size="12" fill="#334155">接好断电量 CANH–CANL 约 60 Ω</text>
 

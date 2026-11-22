@@ -28,7 +28,11 @@
 #define SIM_DT_S            (0.001f / SIM_SUBSTEPS)
 #define SIM_KT_NM_PER_A     0.67f                       /* RS05：额定 1.6 N·m 对应相电流峰值 2.4 A */
 #define SIM_IQ_MAX_A        11.0f                       /* 最大相电流（峰值） */
-#define SIM_J_KGM2          0.005f                      /* 每个轴的转动惯量（假设值，和 GM6020 版一样） */
+/* 转动惯量（kg·m²）。yaw 按车上估的：10° 阶跃刹车时 −1 A 的减速度估出 0.019~0.023，摩擦帮着刹、真值偏大，取 0.022；
+   gimbal_config.h 的加速度前馈按 0.02 给，相当于前馈小一成。要和那边对上：前馈按 0.02、模型还是 0.005 的话，
+   前馈大了 4 倍，云台加速时冲到斜坡前面。pitch 没量，还是假设值（和 GM6020 版一样），pitch 的加速度前馈是 0 */
+#define SIM_YAW_J_KGM2      0.022f
+#define SIM_PITCH_J_KGM2    0.005f
 #define SIM_FRICTION        0.005f                      /* 粘滞摩擦 N·m·s/rad，作用在相对底盘的转速上（轴承、滑环） */
 /* pitch 水平时的重力矩（N·m），Sim_Reset 的默认值：车上实测（Gimbal_test_RS05/tools/pitch_gravity.py，
    按 FF × cos 拟合 0.40 A）× Kt 0.67。要和 gimbal_config.h 的重力前馈对上：前馈不为 0 而模型里重力为 0 的话，
@@ -267,14 +271,14 @@ static void Sim_UpdateImu(void)
 }
 
 /* 一个轴往前走 dt：J·dω/dt = 电机力矩 − 摩擦 + 重力；撞到机械极限就停 */
-static void Sim_AxisStep(SimAxis_t *axis, const SimMotor_t *motor, float gravity_nm, float dt)
+static void Sim_AxisStep(SimAxis_t *axis, const SimMotor_t *motor, float j_kgm2, float gravity_nm, float dt)
 {
     float world_rad = (axis->base_deg + axis->rel_deg) * SIM_RAD_PER_DEG;
     float torque = (float)axis->phys_dir * SIM_KT_NM_PER_A * Sim_MotorIq(motor)
                  - SIM_FRICTION * (axis->world_dps - axis->base_dps) * SIM_RAD_PER_DEG
                  - gravity_nm * cosf(world_rad);
 
-    axis->world_dps += torque / SIM_J_KGM2 / SIM_RAD_PER_DEG * dt;
+    axis->world_dps += torque / j_kgm2 / SIM_RAD_PER_DEG * dt;
     if (axis->held != 0U)
     {
         axis->world_dps = axis->base_dps;
@@ -347,8 +351,8 @@ static void Sim_Step(void)
     sim.pitch.cmd_current = (int16_t)lroundf(Sim_MotorIq(&sim_pitch_motor) * 1000.0f);
     for (i = 0U; i < SIM_SUBSTEPS; i++)
     {
-        Sim_AxisStep(&sim.yaw, &sim_yaw_motor, 0.0f, SIM_DT_S);
-        Sim_AxisStep(&sim.pitch, &sim_pitch_motor, sim.pitch_gravity_nm, SIM_DT_S);
+        Sim_AxisStep(&sim.yaw, &sim_yaw_motor, SIM_YAW_J_KGM2, 0.0f, SIM_DT_S);
+        Sim_AxisStep(&sim.pitch, &sim_pitch_motor, SIM_PITCH_J_KGM2, sim.pitch_gravity_nm, SIM_DT_S);
     }
 
     Sim_Trace();

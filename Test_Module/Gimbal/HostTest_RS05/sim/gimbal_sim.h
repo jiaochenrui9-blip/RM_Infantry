@@ -18,7 +18,8 @@
  * 以及板间通信 chassis_link.c。只有 HAL 和 CAN 收发是假的（stub/ 和 ../HostTest/stub/main.h）。
  *
  * 角度约定和云台模块一样：度；yaw 俯视逆时针为正，pitch 抬头为正。
- * 模型参数（转动惯量、摩擦等）是假设值，只用来验证逻辑和符号，不代表真云台的手感，PID 参数不能照搬。
+ * 模型参数（摩擦、pitch 的转动惯量等）是假设值，yaw 的转动惯量和 pitch 重力按车上估的、测的给（gimbal_sim.c 开头），
+ * 只用来验证逻辑和符号，不代表真云台的手感，PID 参数不能照搬。
  */
 
 typedef struct

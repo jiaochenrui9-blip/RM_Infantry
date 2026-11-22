@@ -29,9 +29,9 @@ cmake --build build
 
 `sim.yaw.online = 0` 表示 CAN 断了：电机收不到指令、也不回反馈，但还通着电（位置照常数圈，canTimeout 100 ms 后自己进 Reset）。`Sim_Reset` 后电机在第一个周期才上电，所以场景在 `Sim_Reset` 和 `Start` 之间摆的位置，就是电机上电时的位置。
 
-模型参数（转动惯量、摩擦）和 GM6020 版一样，是假设值；pitch 重力按 2026-11-12 车上实测给（0.268 N·m，`SIM_PITCH_GRAVITY_NM`，GM6020 版还是 0），`gimbal_config.h` 的重力前馈 0.40 A 正好抵掉它。**不模拟**：齿隙、上电约 1.4 s 不回话、故障位、发送邮箱满。
+模型参数（摩擦、pitch 的转动惯量）和 GM6020 版一样，是假设值；pitch 重力按 2026-11-12 车上实测给（0.268 N·m，`SIM_PITCH_GRAVITY_NM`，GM6020 版还是 0），`gimbal_config.h` 的重力前馈 0.40 A 正好抵掉它。yaw 的转动惯量按车上估的给（0.022 kg·m²，`SIM_YAW_J_KGM2`，GM6020 版还是 0.005），`gimbal_config.h` 的加速度前馈按 0.02 算，比它小一成。前馈和模型是配着的：把 yaw 的加速度前馈关掉（J 写 0），`encoder_step` 的 yaw 超调约 3.3°，会报超调过大，这是现在这组 PID 在这个惯量下本来的样子。**不模拟**：齿隙、上电约 1.4 s 不回话、故障位、发送邮箱满。
 
 ## 注意
 
-- 改 `../HostTest/test_gimbal.c` 时，两个版本都会用到：场景里只用 `gimbal_sim.h` 的接口和 `gimbal_config.h` 里两版都有的宏（模式、限位、斜坡），别直接用 GM6020 专有的（`*_ESC_ID`、`*_ECD_OFFSET`、16384）。改完两个都跑一遍。
+- 改 `../HostTest/test_gimbal.c` 时，两个版本都会用到：场景里只用 `gimbal_sim.h` 的接口和 `gimbal_config.h` 里两版都有的宏（模式、限位、斜坡），别直接用 GM6020 专有的（`*_ESC_ID`、`*_ECD_OFFSET`、16384）。改完两个都跑一遍。例外：斜坡的最大加速度 `GIMBAL_RAMP_ACCEL_DPS2` 只有 RS05 版有，`ramp_ff` 里用 `#ifdef` 分开。
 - 2026-11-08 的验证（改配置、故意注入错误）记在 `Gimbal_test_RS05/notes.md` 最后一节。速度环增益没换算这类错，这个理想模型抓不到。

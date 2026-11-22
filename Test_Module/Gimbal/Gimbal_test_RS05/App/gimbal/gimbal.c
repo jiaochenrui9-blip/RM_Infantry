@@ -11,6 +11,7 @@
 #define GIMBAL_OFFLINE_TIMEOUT_MS    100U
 #define GIMBAL_DEG_PER_RAD           57.2957795f
 #define GIMBAL_RAD_PER_DEG           0.0174532925f
+#define GIMBAL_KT_NM_PER_A           0.67f     /* RS05 力矩常数：额定 1.6 N·m 对应相电流峰值 2.4 A（手册） */
 
 /* 一个轴。yaw、pitch 数据形状相同，用同一套函数处理。 */
 typedef struct
@@ -20,11 +21,13 @@ typedef struct
     float zero_rad;             /* 中值 */
     float min_deg;              /* 软限位（编码器角，两个模式都按它限） */
     float max_deg;
+    float inertia_kgm2;         /* 转动惯量，加速度前馈用；0 就是不加 */
     PID_t angle_pid;            /* 角度环：deg → 角速度，输出 angle_pid.out，加上前馈才是目标角速度 */
     PID_t speed_pid;            /* 速度环：目标角速度看 speed_pid.target，输出电流 speed_pid.out */
     float angle_deg;            /* 编码器角，相对中值 */
     float rate_dps;             /* 电机角速度（相对底盘） */
     float target_deg;           /* 经过限位和斜坡的目标，在本模式的坐标系里（IMU 模式下是对地的角） */
+    float ramp_dps;             /* 目标的角速度（斜坡速度），同一个坐标系；速度前馈按它给 */
 } GimbalAxis_t;
 
 /* 调试器里 watch 这几个变量 */
@@ -37,13 +40,14 @@ static uint8_t gimbal_fault;        /* 闭环时电机掉线或 IMU 失效 → �
 
 static HAL_StatusTypeDef Gimbal_AxisInit(GimbalAxis_t *axis, RS05_Manager_t *bus,
                                          uint8_t can_id, int8_t direction, float zero_rad,
-                                         float min_deg, float max_deg)
+                                         float min_deg, float max_deg, float inertia_kgm2)
 {
     memset(axis, 0, sizeof(*axis));
     axis->direction = direction;
     axis->zero_rad = zero_rad;
     axis->min_deg = min_deg;
     axis->max_deg = max_deg;
+    axis->inertia_kgm2 = inertia_kgm2;
 
     /* ID 超过 127、和已注册的重复、这一路注册满了，注册函数都会返回 HAL_ERROR。
        电流模式的使能序列、停止帧、掉线后重新使能都在驱动里，串级 PID 在本文件里算。 */
@@ -62,7 +66,7 @@ static void Gimbal_AxisRead(GimbalAxis_t *axis)
     axis->rate_dps = (float)axis->direction * axis->motor.velocity_rad_s * GIMBAL_DEG_PER_RAD;
 }
 
-/* 一个轴的控制：目标限位 → 斜坡 → 串级 PID（带速度前馈），返回电流。
+/* 一个轴的控制：目标限位 → 梯形斜坡 → 串级 PID（带速度、加速度前馈），返回电流。
    fb_deg、fb_dps 是本模式的反馈：编码器模式传编码器角和电机转速，IMU 模式传 IMU 的对地角和角速度。
    机械限位是相对底盘的，所以目标先换到编码器系里限位、走斜坡，再换回本模式的坐标系。 */
 static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg, float fb_dps)
@@ -73,6 +77,9 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     float cur = Math_Clamp(Math_WrapDeg180(axis->target_deg - offset), axis->min_deg, axis->max_deg);
     float goal = Math_Clamp(Math_WrapDeg180(cmd_deg - offset), axis->min_deg, axis->max_deg);
     float diff = goal - cur;
+    const float accel_step = GIMBAL_RAMP_ACCEL_DPS2 * GIMBAL_DT_S;    /* 斜坡速度每周期最多变多少，°/s */
+    const float last_ramp_dps = axis->ramp_dps;
+    float ramp_speed;
     float error;
     float ff_dps;
     float speed_target_dps;
@@ -82,13 +89,31 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     {
         diff = Math_WrapDeg180(diff);
     }
-    diff = Math_Clamp(diff, -GIMBAL_RAMP_DEG_PER_MS, GIMBAL_RAMP_DEG_PER_MS);
+
+    /* 梯形斜坡。ramp_speed 是这一周期斜坡速度的大小，方向总是朝 goal，取三个上限里最小的：
+       1. 比上一周期最多快 accel_step，起步就是按最大加速度加速；
+       2. 最大速度；
+       3. 刹车：以后每周期减 accel_step、正好停在 goal 上的速度。从 n × accel_step 减到 0 要 n 个周期，
+          走 accel_step × dt × n(n+1)/2，让它等于 |diff| 解出 n。dt → 0 时就是 √(2 × 加速度 × |diff|)，
+          用离散的解，最后几个周期才不会减得比最大加速度猛。
+       指令掉头（diff 和上一周期的速度反号）时速度从 0 重新加，指令突然近到刹不住时直接压到刹车速度：
+       这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
+    ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
+    ramp_speed = fminf(ramp_speed + accel_step,
+                       fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
+                             accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
+    /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
+    if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
+    {
+        diff = copysignf(ramp_speed * GIMBAL_DT_S, diff);
+    }
+    axis->ramp_dps = diff / GIMBAL_DT_S;
     /* 底盘转、指令不变时，goal − cur 里的 offset 抵消，diff = 0，云台对地不动 */
     axis->target_deg = Math_WrapDeg180(cur + diff + offset);
 
-    /* 速度前馈：目标这 1 ms 走了 diff 度，换算成角速度直接给速度环。
+    /* 速度前馈：目标的角速度直接给速度环。
        没有它，角度环只能靠误差产生这个速度，斜坡时会一直落后“斜坡速度 / 角度环 Kp”度。 */
-    ff_dps = GIMBAL_SPEED_FF_RATIO * diff / GIMBAL_DT_S;
+    ff_dps = GIMBAL_SPEED_FF_RATIO * axis->ramp_dps;
 
     /* 误差先折到 ±180°，再把 PID 目标写成“反馈 + 误差”，跨 ±180° 时误差不会算成 350° */
     error = Math_WrapDeg180(axis->target_deg - fb_deg);
@@ -96,7 +121,12 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     speed_target_dps = Math_Clamp(PID_Calculate(&axis->angle_pid, fb_deg, GIMBAL_DT_S) + ff_dps,
                                   -GIMBAL_SPEED_LIMIT_DPS, GIMBAL_SPEED_LIMIT_DPS);
     PID_SetTarget(&axis->speed_pid, speed_target_dps);
-    return PID_Calculate(&axis->speed_pid, fb_dps, GIMBAL_DT_S);
+    /* 加速度前馈：J × 斜坡这一周期的角加速度 / Kt，就是云台跟着斜坡加速、减速要的电流，速度环不用靠误差去产生它。
+       加在速度环外面，不进积分。斜坡速度突变的那一周期（指令掉头、突然近到刹不住）算出来很大，
+       被 Gimbal_AxisOutput 的电流限幅截住，只有 1 ms，那时速度环本来也顶在限幅上。 */
+    return PID_Calculate(&axis->speed_pid, fb_dps, GIMBAL_DT_S) +
+           axis->inertia_kgm2 * (axis->ramp_dps - last_ramp_dps) / GIMBAL_DT_S * GIMBAL_RAD_PER_DEG /
+               GIMBAL_KT_NM_PER_A;
 }
 
 static void Gimbal_AxisOutput(GimbalAxis_t *axis, float current)
@@ -108,7 +138,7 @@ static void Gimbal_AxisOutput(GimbalAxis_t *axis, float current)
                     (float)axis->direction * current);
 }
 
-/* 根据指令、电机在线和 IMU 有效决定实际模式。模式变了，目标从新模式下的当前角开始，避免一切换就猛甩。 */
+/* 根据指令、电机在线和 IMU 有效决定实际模式。模式变了，目标从新模式下的当前角、斜坡速度从 0 开始，避免一切换就猛甩。 */
 static void Gimbal_UpdateMode(uint8_t online)
 {
     GimbalMode_e mode = gimbal_cmd.mode;
@@ -150,6 +180,8 @@ static void Gimbal_UpdateMode(uint8_t online)
             gimbal_yaw.target_deg = gimbal_yaw.angle_deg;
             gimbal_pitch.target_deg = gimbal_pitch.angle_deg;
         }
+        gimbal_yaw.ramp_dps = 0.0f;
+        gimbal_pitch.ramp_dps = 0.0f;
         gimbal_mode = mode;
     }
 }
@@ -164,13 +196,14 @@ HAL_StatusTypeDef Gimbal_Init(RS05_Manager_t *yaw_bus, RS05_Manager_t *pitch_bus
     }
 
     status = Gimbal_AxisInit(&gimbal_yaw, yaw_bus, GIMBAL_YAW_CAN_ID, GIMBAL_YAW_DIRECTION,
-                             GIMBAL_YAW_ZERO_RAD, GIMBAL_YAW_MIN_DEG, GIMBAL_YAW_MAX_DEG);
+                             GIMBAL_YAW_ZERO_RAD, GIMBAL_YAW_MIN_DEG, GIMBAL_YAW_MAX_DEG, GIMBAL_YAW_INERTIA_KGM2);
     if (status != HAL_OK)
     {
         return status;
     }
     status = Gimbal_AxisInit(&gimbal_pitch, pitch_bus, GIMBAL_PITCH_CAN_ID, GIMBAL_PITCH_DIRECTION,
-                             GIMBAL_PITCH_ZERO_RAD, GIMBAL_PITCH_MIN_DEG, GIMBAL_PITCH_MAX_DEG);
+                             GIMBAL_PITCH_ZERO_RAD, GIMBAL_PITCH_MIN_DEG, GIMBAL_PITCH_MAX_DEG,
+                             GIMBAL_PITCH_INERTIA_KGM2);
     if (status != HAL_OK)
     {
         return status;

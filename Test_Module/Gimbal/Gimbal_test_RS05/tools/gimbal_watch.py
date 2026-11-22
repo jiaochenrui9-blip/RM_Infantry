@@ -16,6 +16,7 @@
                                         限幅，所以脚本先处理积分：原来 Ki 是 0 就清零，不是 0 就按比例缩放，I 项不跳
     gimbal_watch.py set angle_kp 12     改 yaw 角度环的 Kp（同上）
     gimbal_watch.py set pitch_speed_kp 0.004   pitch 的三个：pitch_speed_kp、pitch_speed_ki、pitch_angle_kp，和 yaw 的一样
+    gimbal_watch.py set inertia 0.025   改 yaw 加速度前馈用的转动惯量（kg·m²，0 是不加；同上）；pitch 的是 pitch_inertia
 
 - 边看边改：一直读的时候，直接在同一个窗口里输入命令再回车，比如 set mode 1、add yaw 5、set speed_kp 0.002
   （和上面一样，只是不写前面的 python 和路径），还有 once（打全部字段）。输入的字会和刷新的行混在一起，打完回车就行。
@@ -64,10 +65,12 @@ TEST_MODE_OFFSET = 0
 TEST_YAW_OFFSET = 4
 TEST_PITCH_OFFSET = 8
 TEST_CHASSIS_OFFSET = 12        # chassis_mode，也是 1 字节
-# GimbalAxis_t：motor, direction, zero_rad, min_deg, max_deg, angle_pid, speed_pid, angle_deg, rate_dps, target_deg
-AXIS_FORMAT = "<28sbxxxfff60s60sfff"
-AXIS_ANGLE_PID_OFFSET = 44
-AXIS_SPEED_PID_OFFSET = 104
+# GimbalAxis_t：motor, direction, zero_rad, min_deg, max_deg, inertia_kgm2, angle_pid, speed_pid, angle_deg, rate_dps,
+# target_deg, ramp_dps
+AXIS_FORMAT = "<28sbxxxffff60s60sffff"
+AXIS_INERTIA_OFFSET = 44
+AXIS_ANGLE_PID_OFFSET = 48
+AXIS_SPEED_PID_OFFSET = 108
 # RS05_Motor_t：id, enable, current_a, enable_step, position_rad, velocity_rad_s, state, fault, feedback_tick
 MOTOR_FORMAT = "<BBxxfBxxxffBBxxI"
 # PID_t：14 个 float，再加 initialized
@@ -113,6 +116,8 @@ WRITABLE = {
     "pitch_speed_kp": ("gimbal_pitch", AXIS_SPEED_PID_OFFSET, "f32"),
     "pitch_speed_ki": ("gimbal_pitch", AXIS_SPEED_PID_OFFSET + PID_KI_OFFSET, "f32"),
     "pitch_angle_kp": ("gimbal_pitch", AXIS_ANGLE_PID_OFFSET, "f32"),
+    "inertia": ("gimbal_yaw", AXIS_INERTIA_OFFSET, "f32"),
+    "pitch_inertia": ("gimbal_pitch", AXIS_INERTIA_OFFSET, "f32"),
     "chassis": ("gimbal_test", TEST_CHASSIS_OFFSET, "u8"),
 }
 WRITABLE_NAMES = {"mode": "gimbal_test.gimbal_mode", "yaw": "gimbal_test.yaw_deg", "pitch": "gimbal_test.pitch_deg",
@@ -120,7 +125,9 @@ WRITABLE_NAMES = {"mode": "gimbal_test.gimbal_mode", "yaw": "gimbal_test.yaw_deg
                   "speed_kp": "gimbal_yaw.speed_pid.Kp", "speed_ki": "gimbal_yaw.speed_pid.Ki",
                   "angle_kp": "gimbal_yaw.angle_pid.Kp",
                   "pitch_speed_kp": "gimbal_pitch.speed_pid.Kp", "pitch_speed_ki": "gimbal_pitch.speed_pid.Ki",
-                  "pitch_angle_kp": "gimbal_pitch.angle_pid.Kp"}
+                  "pitch_angle_kp": "gimbal_pitch.angle_pid.Kp",
+                  "inertia": "gimbal_yaw.inertia_kgm2", "pitch_inertia": "gimbal_pitch.inertia_kgm2"}
+INERTIA_MAX = 0.1               # set inertia 的上限（kg·m²）：yaw 车上估的约 0.02，多写一个 0 会让加速度前馈大 10 倍
 
 MODE_NAMES = {0: "无力", 1: "编码器闭环", 2: "IMU 闭环"}
 CHASSIS_MODE_NAMES = {0: "无力", 1: "不跟随", 2: "跟随", 3: "小陀螺"}   # chassis_link.h 的 ChassisMode_e
@@ -295,9 +302,9 @@ def unpack_axis(raw):
     axis = struct.unpack(AXIS_FORMAT, raw)
     motor = struct.unpack(MOTOR_FORMAT, axis[0])
     a = {
-        "direction": axis[1], "zero_rad": axis[2], "min_deg": axis[3], "max_deg": axis[4],
-        "angle_pid": unpack_pid(axis[5]), "speed_pid": unpack_pid(axis[6]),
-        "angle": axis[7], "rate": axis[8], "target": axis[9],
+        "direction": axis[1], "zero_rad": axis[2], "min_deg": axis[3], "max_deg": axis[4], "inertia": axis[5],
+        "angle_pid": unpack_pid(axis[6]), "speed_pid": unpack_pid(axis[7]),
+        "angle": axis[8], "rate": axis[9], "target": axis[10], "ramp": axis[11],
         "motor_id": motor[0], "enable": motor[1], "iq": motor[2], "enable_step": motor[3],
         "pos": motor[4], "vel": motor[5], "state": motor[6], "fault": motor[7], "fb_tick": motor[8],
     }
@@ -354,6 +361,7 @@ def layout_problems(s):
             (a["direction"] in (-1, 1), f"gimbal_{name}.direction = {a['direction']}（应为 1 或 -1）"),
             (a["motor_id"] <= 127, f"gimbal_{name}.motor.id = {a['motor_id']}（应在 0~127）"),
             (a["min_deg"] < a["max_deg"], f"{name} 限位 {a['min_deg']:g} ~ {a['max_deg']:g}"),
+            (0.0 <= a["inertia"] <= INERTIA_MAX, f"gimbal_{name}.inertia_kgm2 = {a['inertia']:g}（应在 0~{INERTIA_MAX:g}）"),
             (angle["outMax"] > 0 and angle["outMin"] == -angle["outMax"],
              f"{name} 角度环输出限幅 {angle['outMin']:g} ~ {angle['outMax']:g}（应正负对称）"),
             (speed["outMax"] > 0 and speed["outMin"] == -speed["outMax"],
@@ -456,7 +464,9 @@ def hints(s, const):
 
 def print_axis(s, name, a):
     print(f"{name} 轴：angle_deg {a['angle']:+.2f}  rate_dps {a['rate']:+.2f}  target_deg {a['target']:+.2f}"
-          f"（方向 {a['direction']:+d}，中值 {a['zero_rad']:.4f} rad，限位 {a['min_deg']:g} ~ {a['max_deg']:g}）")
+          f"  ramp_dps {a['ramp']:+.1f}"
+          f"（方向 {a['direction']:+d}，中值 {a['zero_rad']:.4f} rad，限位 {a['min_deg']:g} ~ {a['max_deg']:g}，"
+          f"加速度前馈的 J {a['inertia']:g} kg·m²）")
     for loop, pid, unit in (("角度环", a["angle_pid"], "°/s"), ("速度环（target 含前馈）", a["speed_pid"], "A")):
         print(f"  {loop} Kp {pid['Kp']:g} Ki {pid['Ki']:g} Kd {pid['Kd']:g}：target {pid['target']:+.3f}  "
               f"actual {pid['actual']:+.3f}  out {pid['out']:+.4f} {unit}（限幅 ±{pid['outMax']:g}）")
@@ -496,7 +506,7 @@ def print_full(s, const):
 # ---------- 写 ----------
 
 USAGE = ("命令：set mode <0~2>、set yaw|pitch <度>、add yaw|pitch <度>、set speed_kp|speed_ki|angle_kp <值>（yaw）、"
-         "set pitch_speed_kp|pitch_speed_ki|pitch_angle_kp <值>、set chassis <0~3>")
+         "set pitch_speed_kp|pitch_speed_ki|pitch_angle_kp <值>、set inertia|pitch_inertia <kg·m²>、set chassis <0~3>")
 
 
 def parse_command(command):
@@ -522,6 +532,8 @@ def parse_command(command):
         raise ValueError(f"{name} 要是一个有限的数：{text}")
     if name.endswith(("_kp", "_ki")) and value < 0:
         raise ValueError("增益不能是负的（方向由 gimbal_config.h 的 GIMBAL_YAW_DIRECTION、GIMBAL_PITCH_DIRECTION 管）")
+    if name.endswith("inertia") and not 0.0 <= value <= INERTIA_MAX:
+        raise ValueError(f"转动惯量要在 0 ~ {INERTIA_MAX:g} kg·m²（0 是不加加速度前馈）")
     return name, action == "add", value
 
 
@@ -610,7 +622,7 @@ def write_value(ocd, symbols, s, const, name, add, value, full=True):
         print(f"注意：云台现在不在模式 2，发给底盘的是 1（不跟随）；云台进了模式 2 自动变成 {value}。")
     if name in ("yaw", "pitch") and s["mode"] == 0:
         print(f"注意：云台现在是无力（实际模式 0），改了 {name}_deg 也不动；切模式时它会被同步成当前角，这次改的会被覆盖。")
-    if name.endswith(("_kp", "_ki")):
+    if name.endswith(("_kp", "_ki", "inertia")):
         print("注意：板子复位后回到 gimbal_config.h 里的值，调好了记得改进去。")
     if full:
         # 等程序跑几个周期（切模式时目标同步、RS05 使能序列约 4 ms），再读一遍
@@ -628,7 +640,7 @@ def main():
     parser.add_argument("--period", type=float, default=0.2, help="一直读时每行间隔，秒")
     parser.add_argument("--once", action="store_true", help="读一次，打全部字段")
     parser.add_argument("command", nargs="*", help="set mode|yaw|pitch|speed_kp|speed_ki|angle_kp|pitch_speed_kp|"
-                        "pitch_speed_ki|pitch_angle_kp|chassis <值>、add yaw|pitch <度>")
+                        "pitch_speed_ki|pitch_angle_kp|inertia|pitch_inertia|chassis <值>、add yaw|pitch <度>")
     # 固定 UTF-8：输出走管道（Git Bash 等）时 Python 默认用 GBK，中文会乱码。报错（sys.exit）走 stderr
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")

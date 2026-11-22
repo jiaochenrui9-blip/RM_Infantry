@@ -50,6 +50,8 @@ CONFIG_H = os.path.join(gw.PROJECT_DIR, "App", "gimbal", "gimbal_config.h")
 
 LEAD_DEG = 90.0          # 目标写在斜坡前面多少度：要小于 180（不限位时按最短方向走），又要够大，斜坡追不上
 SETTLE_S = 0.4           # 一趟开始以后多久才算匀速（起转、转速稳下来）
+RAMP_REF_S = 0.2         # 斜坡速度从这时量到 SETTLE_S。斜坡有加速度限制，加速段（最大速度 / GIMBAL_RAMP_ACCEL_DPS2）
+                         # 要比它短，不然量出来的斜坡速度偏低
 BRAKE_DEG = 15.0         # 离终点还剩 BRAKE_DEG + BRAKE_S 秒的路程时就不算了
 BRAKE_S = 0.1
 SPEED_TOL = 0.10         # 匀速段的转速和斜坡速度最多差多少（比例）
@@ -75,12 +77,11 @@ def f32_word(value):
 
 def read_axis(ocd, sym):
     """一次读完 gimbal_yaw。电流按云台正方向（俯视逆时针为正），和 rate、angle 同号。"""
-    axis = struct.unpack(gw.AXIS_FORMAT, ocd.read_bytes(*sym["gimbal_yaw"]))
-    motor = struct.unpack(gw.MOTOR_FORMAT, axis[0])
-    return {"t": time.perf_counter(), "min": axis[3], "max": axis[4],
-            "angle": axis[7], "rate": axis[8], "target": axis[9],
-            "current": axis[1] * motor[2], "pid": gw.unpack_pid(axis[6])["out"],
-            "enable": motor[1], "fault": motor[7], "fb_tick": motor[8]}
+    a = gw.unpack_axis(ocd.read_bytes(*sym["gimbal_yaw"]))
+    return {"t": time.perf_counter(), "min": a["min_deg"], "max": a["max_deg"],
+            "angle": a["angle"], "rate": a["rate"], "target": a["target"],
+            "current": a["current"], "pid": a["speed_pid"]["out"],
+            "enable": a["enable"], "fault": a["fault"], "fb_tick": a["fb_tick"]}
 
 
 def write_yaw(ocd, sym, deg):
@@ -157,9 +158,9 @@ def run_pass(ocd, sym, guard, sign, cover_deg, max_turn_deg, speed_limit):
             raise Abort(f"斜坡目标 {STALL_S:.0f} s 没往前走：gimbal_test.yaw_deg 被别的程序改了？")
 
         if end is None and s["elapsed"] >= SETTLE_S:
-            # 斜坡速度用固件的时间（电机反馈的 tick）算：斜坡每毫秒走 GIMBAL_RAMP_DEG_PER_MS 度。
-            # 从 0.05 s 起算，那时第一个目标早就写进去了
-            ref = next(x for x in samples if x["elapsed"] >= 0.05)
+            # 斜坡速度用固件的时间（电机反馈的 tick）算：匀速时斜坡每毫秒走 GIMBAL_RAMP_DEG_PER_MS 度。
+            # 从 RAMP_REF_S 起算：第一个目标早就写进去了，斜坡的加速段也走完了
+            ref = next(x for x in samples if x["elapsed"] >= RAMP_REF_S)
             dt_ms = s["fb_tick"] - ref["fb_tick"]
             if dt_ms <= 0:
                 raise Abort("电机反馈的时间戳没在走")

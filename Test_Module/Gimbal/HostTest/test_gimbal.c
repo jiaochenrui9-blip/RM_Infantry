@@ -125,12 +125,27 @@ static void Test_EncoderStep(void)
 }
 
 /* 斜坡 + 速度前馈：目标按 100°/s 走时，云台紧跟着走（没有前馈会一直落后约 斜坡速度 / 角度环 Kp = 12.5°）。
-   斜坡刚开始时速度环要先把云台加速起来，会落后一两度，所以只检查后段（400 ms 以后）的稳定落后。 */
+   斜坡刚开始时速度环要先把云台加速起来，会落后一两度，所以只检查后段（400 ms 以后）的稳定落后。
+   RS05 版的斜坡是梯形（gimbal_config.h 有 GIMBAL_RAMP_ACCEL_DPS2，GM6020 版没有）：先按最大加速度加速，
+   用时 accel_s，之后匀速，比纯斜坡晚 最大速度 × accel_s / 2 度，期望值按这个算。
+   还查云台有没有跑到期望值前面：梯形的目标没按加速度限制走（比如只限速度）时，目标一开始就冲在前面，
+   比梯形超前 最大速度² / (2 × 最大加速度)（RS05 版的模型里云台超前约 6°）；门限取它的一半左右，
+   加速度前馈的 J 估错一倍以内（云台超前 1~2°）不算。云台本身的角加速度（打印出来的那个数）受电流限幅管，分不出来。 */
 static void Test_RampFeedforward(void)
 {
+    const float max_dps = GIMBAL_RAMP_DEG_PER_MS * 1000.0f;
+#ifdef GIMBAL_RAMP_ACCEL_DPS2
+    const float accel_s = max_dps / GIMBAL_RAMP_ACCEL_DPS2;
+#else
+    const float accel_s = 0.0f;
+#endif
     float start_lag = 0.0f;
     float max_lag = 0.0f;
+    float max_lead = 0.0f;
+    float max_accel = 0.0f;
+    float last_dps;
     float expected;
+    float t;
     uint32_t i;
 
     Sim_Reset();
@@ -138,10 +153,19 @@ static void Test_RampFeedforward(void)
     SetMode(GIMBAL_MODE_ENCODER);
     Sim_Run(200U);
     gimbal_test.yaw_deg = 60.0f;
-    for (i = 1U; i <= 600U; i++)
+    last_dps = sim.yaw.world_dps;
+    for (i = 1U; i <= 2100U; i++)
     {
         Sim_Run(1U);
-        expected = MinF(60.0f, GIMBAL_RAMP_DEG_PER_MS * (float)i);
+        max_accel = MaxF(max_accel, fabsf(sim.yaw.world_dps - last_dps) * 1000.0f);
+        last_dps = sim.yaw.world_dps;
+        if (i > 600U)
+        {
+            continue;
+        }
+        t = 0.001f * (float)i;
+        expected = MinF(60.0f, (t < accel_s) ? 0.5f * max_dps * t * t / accel_s : max_dps * (t - 0.5f * accel_s));
+        max_lead = MaxF(max_lead, sim.yaw.rel_deg - expected);
         if (i < 400U)
         {
             start_lag = MaxF(start_lag, expected - sim.yaw.rel_deg);
@@ -151,9 +175,10 @@ static void Test_RampFeedforward(void)
             max_lag = MaxF(max_lag, expected - sim.yaw.rel_deg);
         }
     }
-    Sim_Run(1500U);
-    INFO("斜坡起步时最大落后 %.2f°，后段最大落后 %.2f°，终值 %.2f°", start_lag, max_lag, sim.yaw.rel_deg);
+    INFO("斜坡起步时最大落后 %.2f°，后段最大落后 %.2f°，最大超前 %.2f°，终值 %.2f°；云台最大角加速度 %.0f°/s²",
+         start_lag, max_lag, max_lead, sim.yaw.rel_deg, max_accel);
     CHECK(max_lag < 1.0f, "斜坡后段落后 %.2f°，速度前馈可能没起作用", max_lag);
+    CHECK(max_lead < 2.5f, "云台跑到期望值前面 %.2f°：斜坡没按最大加速度起步？加速度前馈大太多？", max_lead);
     CHECK(fabsf(sim.yaw.rel_deg - 60.0f) < 0.5f, "yaw 应停在 60° 附近");
 }
 

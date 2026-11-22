@@ -7,18 +7,23 @@
         yaw 目标先 +10°、再 −10° 回来，每段看 2.5 s
     pid_step.py yaw 10 --speed-kp 0.02 --speed-ki 0.1 --angle-kp 4
         先改这个轴的增益再测（运行中改，板子复位后回到 gimbal_config.h 的值）
+    pid_step.py yaw 10 --inertia 0.025
+        先改这个轴加速度前馈用的转动惯量（kg·m²，0 是不加）再测，和改增益一样，出事时也会改回去
     pid_step.py pitch 5 --hold 3 --repeat 2 --trace
 - 不切模式，用现在的实际模式：模式 1 看编码器角和电机转速，模式 2 看 IMU（和 gimbal.c 里用的反馈一样）。模式 0 或锁住时不动。
 - 保护：斜坡走完 100 ms 以后，这个轴最近 300 ms 里有 60% 以上的时间电流顶在限幅上，或者 800 ms 里转速换向 5 次以上
   （每次超过 20°/s），算振荡：这次改过增益就先改回去，300 ms 后还在就切模式 0；没改增益就直接切模式 0。
   另一个轴最近 300 ms 有 60% 以上顶限幅也切模式 0。改完增益先停着看 0.5 s，也按这个查。
 - “卡住”：斜坡走完 50 ms 以后，离最终目标还差 0.15° 以上，但 60 ms 内角度变化不到 0.03°（比 0.5°/s 还慢）。
+- 调加速度前馈的 J（--inertia）看“加速那一半”：落后是 J 小了，超前是 J 大了，准的时候两个都接近 0
+  （主机模型 10° 阶跃：J 小四成落后 0.7°，大九成超前 1.9°）。减速那一半带着加速时留下的误差，分不出大小。
 - csv 在 %TEMP%/pid_step/ 下，一行一个采样（约每 3~5 ms 一个，看 DAPLink）。
 - 连接、结构体布局、改增益（改 Ki 时先处理积分）都用 gimbal_watch.py 里的，改了布局两边一起改。
 """
 
 import argparse
 import csv
+import math
 import os
 import re
 import shutil
@@ -36,8 +41,9 @@ CMD_FORMAT = "<Bxxxff"          # GimbalCmd_t：mode, yaw_deg, pitch_deg（gimba
 BLOCK = {"gimbal_yaw": struct.calcsize(gw.AXIS_FORMAT), "gimbal_pitch": struct.calcsize(gw.AXIS_FORMAT),
          "gimbal_cmd": struct.calcsize(CMD_FORMAT), "gimbal_imu": struct.calcsize(gw.INS_FORMAT),
          "gimbal_mode": 1, "gimbal_fault": 1}
-GAINS = {"yaw": {"speed_kp": "speed_kp", "speed_ki": "speed_ki", "angle_kp": "angle_kp"},
-         "pitch": {"speed_kp": "pitch_speed_kp", "speed_ki": "pitch_speed_ki", "angle_kp": "pitch_angle_kp"}}
+GAINS = {"yaw": {"speed_kp": "speed_kp", "speed_ki": "speed_ki", "angle_kp": "angle_kp", "inertia": "inertia"},
+         "pitch": {"speed_kp": "pitch_speed_kp", "speed_ki": "pitch_speed_ki", "angle_kp": "pitch_angle_kp",
+                   "inertia": "pitch_inertia"}}
 
 STUCK_ERR_DEG = 0.15
 STUCK_MOVE_DEG = 0.03
@@ -79,9 +85,30 @@ def read_config_float(name):
     return float(match.group(1)) if match else None
 
 
+def ramp_ms(dist, ramp, accel):
+    """gimbal.c 的梯形斜坡从静止起走 dist 度要多少毫秒（只算加速段和匀速段）。ramp 是最大速度（度/毫秒），
+    accel 是最大加速度（°/s²）；accel 为 None（源码里没有 GIMBAL_RAMP_ACCEL_DPS2）时按只限速度的斜坡算。"""
+    if not accel:
+        return dist / ramp
+    v = ramp * 1000.0
+    if dist <= v * v / (2.0 * accel):
+        return math.sqrt(2.0 * dist / accel) * 1000.0
+    return (dist / v + v / (2.0 * accel)) * 1000.0
+
+
+def profile_ms(step, ramp, accel):
+    """梯形斜坡从静止走 step 度、再停下来一共多少毫秒：加速、减速各一段，够长的话中间匀速。"""
+    if not accel:
+        return step / ramp
+    v = ramp * 1000.0
+    if step >= v * v / accel:
+        return (step / v + v / accel) * 1000.0
+    return 2.0 * math.sqrt(step / accel) * 1000.0
+
+
 class Sampler:
     """经 DAPLink 读的时间和字数成正比（实测，gimbal_watch 同时开着：1 个字 2.0 ms、9 个 3.0、44 个 7.8、
-    98 个 15.1）。所以每个采样只读被测的那个轴（44 个字）；模式、指令、IMU、另一个轴的电流每 4 个采样读一次。
+    98 个 15.1）。所以每个采样只读被测的那个轴（46 个字）；模式、指令、IMU、另一个轴的电流每 4 个采样读一次。
     反馈直接用 PID 结构体里的 actual：就是 gimbal.c 当时喂给 PID 的（模式 2 是 IMU，模式 1 是编码器）。
     时间用电机反馈的 tick（RS05 每毫秒回一帧），不另读 uwTick。"""
 
@@ -193,7 +220,8 @@ class Bench:
     def apply_gains(self, axis, wanted):
         s = self.state()
         a = s if axis == "yaw" else s["pitch"]
-        now = {"speed_kp": a["speed_pid"]["Kp"], "speed_ki": a["speed_pid"]["Ki"], "angle_kp": a["angle_pid"]["Kp"]}
+        now = {"speed_kp": a["speed_pid"]["Kp"], "speed_ki": a["speed_pid"]["Ki"], "angle_kp": a["angle_pid"]["Kp"],
+               "inertia": a["inertia"]}
         for key, value in wanted.items():
             if value is None or abs(value - now[key]) < 1e-9:
                 continue
@@ -256,14 +284,14 @@ class Bench:
             self.proc.wait(timeout=5)
 
 
-def analyze(samples, axis, new_cmd, limit, ramp):
-    """一段阶跃：从斜坡后的目标开始动的那个采样算起，0 点按“已经走了多少 / 斜坡速度”往前推到指令变的那一刻。"""
+def analyze(samples, axis, new_cmd, limit, ramp, accel):
+    """一段阶跃：从斜坡后的目标开始动的那个采样算起，0 点按“斜坡从静止走到这么远要多久”往前推到指令变的那一刻。"""
     first = samples[0][axis]["target"]
     i0 = next((i for i, s in enumerate(samples) if abs(wrap180(s[axis]["target"] - first)) > 1e-3), None)
     if i0 is None:
         return None
     rows = []
-    t0 = samples[i0]["tick"] - round(abs(wrap180(samples[i0][axis]["target"] - first)) / ramp)
+    t0 = samples[i0]["tick"] - round(ramp_ms(abs(wrap180(samples[i0][axis]["target"] - first)), ramp, accel))
     ref = samples[-1][axis]["target"]           # 斜坡最后停在的目标（被限位截了就是限位）
     fb_start, _ = feedback(samples[i0], axis)
     sign = 1.0 if wrap180(ref - fb_start) >= 0 else -1.0
@@ -278,6 +306,12 @@ def analyze(samples, axis, new_cmd, limit, ramp):
     r["t_ramp"] = next((x["t"] for x in rows if abs(wrap180(x["target"] - ref)) < 0.01), None)
     ramp_rows = [x for x in rows if r["t_ramp"] is None or x["t"] <= r["t_ramp"]]
     r["lag_max"] = max(x["lag"] for x in ramp_rows)
+    # 斜坡前一半（加速）、后一半（减速）各自最多落后、最多超前多少（超前 = 跑到斜坡后的目标前面）。
+    # 加速那一半落后是加速度前馈的 J 小了，超前是大了；减速那一半带着加速时留下的误差
+    half = None if r["t_ramp"] is None else r["t_ramp"] / 2.0
+    for key, part in (("accel", [x for x in ramp_rows if half is None or x["t"] <= half]),
+                      ("decel", [x for x in ramp_rows if half is not None and x["t"] > half])):
+        r[key] = None if not part else (max(0.0, max(x["lag"] for x in part)), max(0.0, -min(x["lag"] for x in part)))
     r["t90"] = next((x["t"] for x in rows if x["e"] <= 0.1 * r["size"]), None)
     r["overshoot"] = max(0.0, -min(x["e"] for x in rows))
     out = [x["t"] for x in rows if abs(x["e"]) > SETTLE_TOL_DEG]
@@ -339,7 +373,9 @@ def print_result(r, label, mode, hold_ms, trace):
         return
     print(f"[{label}] 模式 {mode}，{r['count']} 个采样，平均 {r['dt']:.1f} ms 一个"
           + (f"；目标被限位截在 {r['ref']:+.2f}°" if r["clamped"] else ""))
-    print(f"  斜坡 {fmt_ms(r['t_ramp'])} 走完，斜坡里最多落后 {r['lag_max']:.2f}°")
+    print(f"  斜坡 {fmt_ms(r['t_ramp'])} 走完，斜坡里最多落后 {r['lag_max']:.2f}°；"
+          + "，".join(f"{text}那一半 " + ("—" if r[key] is None else f"落后 {r[key][0]:.2f}° / 超前 {r[key][1]:.2f}°")
+                     for key, text in (("accel", "加速"), ("decel", "减速"))))
     settle = fmt_ms(r["settle"]) if r["settle"] is not None else f"{hold_ms:.0f} ms 内没稳定"
     print(f"  到 90%：{fmt_ms(r['t90'])}；超调 {r['overshoot']:.2f}°；稳定到 ±{SETTLE_TOL_DEG}°：{settle}")
     print(f"  最后 0.3 s：误差 {r['e_end']:+.3f}°（{r['e_end_span'][0]:+.3f} ~ {r['e_end_span'][1]:+.3f}），"
@@ -391,6 +427,7 @@ def main():
     parser.add_argument("--speed-kp", type=float)
     parser.add_argument("--speed-ki", type=float)
     parser.add_argument("--angle-kp", type=float)
+    parser.add_argument("--inertia", type=float, help="加速度前馈用的转动惯量（kg·m²），0 是不加")
     parser.add_argument("--trace", action="store_true", help="每段打一张按时间的表")
     parser.add_argument("--elf", default=gw.DEFAULT_ELF)
     parser.add_argument("--openocd", default=gw.DEFAULT_OPENOCD)
@@ -398,6 +435,8 @@ def main():
     parser.add_argument("--port", type=int, default=6666)
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if args.inertia is not None and not 0.0 <= args.inertia <= gw.INERTIA_MAX:
+        parser.error(f"--inertia 要在 0 ~ {gw.INERTIA_MAX:g} kg·m²")
 
     bench = Bench(args)
     try:
@@ -420,15 +459,17 @@ def run(bench, args):
     a = s if axis == "yaw" else s["pitch"]
     limit = a["speed_pid"]["outMax"]
     ramp = read_config_float("GIMBAL_RAMP_DEG_PER_MS") or 0.1
+    accel = read_config_float("GIMBAL_RAMP_ACCEL_DPS2")
     offset = gw.TEST_YAW_OFFSET if axis == "yaw" else gw.TEST_PITCH_OFFSET
     start_cmd = test[1] if axis == "yaw" else test[2]
     mode = s["mode"]
 
-    bench.apply_gains(axis, {"speed_kp": args.speed_kp, "speed_ki": args.speed_ki, "angle_kp": args.angle_kp})
+    bench.apply_gains(axis, {"speed_kp": args.speed_kp, "speed_ki": args.speed_ki, "angle_kp": args.angle_kp,
+                             "inertia": args.inertia})
     s = bench.state()
     a = s if axis == "yaw" else s["pitch"]
     print(f"{axis} 现在的增益：速度环 Kp {a['speed_pid']['Kp']:g} Ki {a['speed_pid']['Ki']:g}，"
-          f"角度环 Kp {a['angle_pid']['Kp']:g}；电流限幅 {limit:g} A；模式 {mode}")
+          f"角度环 Kp {a['angle_pid']['Kp']:g}，加速度前馈的 J {a['inertia']:g} kg·m²；电流限幅 {limit:g} A；模式 {mode}")
     if bench.changed:
         print("  这次改之前：" + "，".join(f"{k} {v:g}" for k, v in bench.changed.items()))
 
@@ -438,7 +479,7 @@ def run(bench, args):
     plan = []
     for _ in range(args.repeat):
         plan += [start_cmd + args.step, start_cmd]
-    armed_after = abs(args.step) / ramp + 100.0
+    armed_after = profile_ms(abs(args.step), ramp, accel) + 100.0
     reason = None
     try:
         if bench.changed:
@@ -462,7 +503,7 @@ def run(bench, args):
     prev = start_cmd
     for k, cmd, part in results:
         print()
-        r = analyze(part, axis, cmd, limit, ramp)
+        r = analyze(part, axis, cmd, limit, ramp, accel)
         print_result(r, f"{cmd - prev:+.2f}°", mode, args.hold * 1000.0, args.trace)
         prev = cmd
     print()
@@ -471,7 +512,7 @@ def run(bench, args):
     s = bench.state()
     a = s if axis == "yaw" else s["pitch"]
     print(f"结束时 {axis} 的增益：速度环 Kp {a['speed_pid']['Kp']:g} Ki {a['speed_pid']['Ki']:g}，"
-          f"角度环 Kp {a['angle_pid']['Kp']:g}；实际模式 {s['mode']}")
+          f"角度环 Kp {a['angle_pid']['Kp']:g}，加速度前馈的 J {a['inertia']:g} kg·m²；实际模式 {s['mode']}")
     print(f"csv：{path}")
 
 
