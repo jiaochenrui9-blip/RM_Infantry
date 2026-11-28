@@ -222,6 +222,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-11-19 | 只改注释：`can_bus.h` 的过滤器分组补上 RS05（CAN1 组 1、CAN2 组 15）和板间 0x110（组 2、16），删了“本工程尚未配置”；`motor_control.c` 删日期；`Attitude.c/.h`、`dji_gm6020.c/.h` 删 CLion 生成的 `Created by` 文件头 | 6 个 ARM 工程清理编译 0 警告，`.bin` 和改前逐字节相同 |
 | 2026-11-21 | `BMI088.c/.h`：`BMI088_ReadTemperature` 阻塞读的时候把状态置成新加的 `BMI088_STATE_READING_TEMP`（关中断看到 IDLE 才置，读完放回 IDLE），这期间 `BMI088_StartSample` 返回忙、不碰片选。Gimbal_test_RS05 在 EXTI 里启动采样，要靠它才不会把温度读截断；按 tick 调的工程（Gimbal_test、F405_Project）行为不变。`dji_motor.c`：`DJI_Motor_IsOnline` 改成按有符号比，反馈时间戳比 now 新（调用者取 tick 之后才收到）时算刚收到，和 `RS05_IsOnline` 一样；Gimbal_test_RS05 跟 DRDY 跑以后才会碰到 | Gimbal_test_RS05、Gimbal_test、F405_Project、Chassis_test、Power 清理编译 0 警告；HostTest 15 过 1 跳过、CarSim 14 过；Gimbal_test_RS05 的主机时序模拟通过（读温度时进 DRDY 中断不截断）；未上板 |
 | 2026-11-21 | `Link/chassis_link.h`：加 `CHASSIS_LINK_PERIOD_MS`（10 ms，0x110 从 1 kHz 改成 100 Hz），帧格式说明和 `ChassisLink_SendCmd` 的注释跟着改；`CHASSIS_LINK_TIMEOUT_MS` 还是 50，chassis_link.c 没改。什么时候发由各云台工程的 robot.c 按 tick 差判 | F405_Project、Chassis_test 清理编译 0 警告，`.bin` 和改前逐字节相同；Gimbal_test、Gimbal_test_RS05 0 警告；HostTest、HostTest_RS05 15 过 1 跳过，CarSim 14 过；未上板 |
+| 2026-11-28 | 新增 `Shared/Link/pc_link.c/.h`（同日后来按 ELRS 的结构拆出 `pc_link_dma.c/.h` 管串口 DMA，pc_link 改成静态变量 + enum 状态机，见 Gimbal_test_RS05/notes.md）：上位机经 ESP32 的串口帧（和 RM-Link、RM-Tuner 同一格式，命令码合并表在 ESP-NOW/notes.md），流式拆帧（帧头错从下一个 SOF 重找）、打包、按位算 CRC8/CRC16，心跳 / 急停 / 控制帧 / CAR_STATUS / ACK 的负载结构体。pc_link.c 只用 `HAL_GetTick`（include main.h）算 100 ms 超时，pc_link_dma.c 调 HAL 的 UART / DMA。只有 Gimbal_test_RS05 编了它，别的工程没动 | 电脑上 gcc -Wall -Wextra -Wconversion 0 警告；RM-Link PROTOCOL.md 的 CHASSIS_CMD、心跳测试向量逐字节一致，RM-Tuner Python 打包的急停帧能解；同日复核时 Gimbal_test_RS05 ARM Debug 编译 0 警告；未上板 |
+| 2026-11-28 | 复核后改：`Link/pc_link.c/.h` 加 `PcLink_IsEstop()`（急停锁存，给 CAR_STATUS 的 flags 用）；`Link/pc_link_dma.c/.h` 的 `PcLink_DMA_Start` 只记串口、置重开标志，接收在第一次 `PcLink_DMA_Process` 里开（和出错重开同一段），只有 huart 为 NULL 才返回 HAL_ERROR；重开改成先清标志再开、开失败再置 1。只有 Gimbal_test_RS05 编了它们 | Gimbal_test_RS05 ARM Debug 0 警告，改过的文件加 -Wextra -Wconversion 也是 0；电脑上 robot_cmd + pc_link + pc_link_dma 假 HAL 测试 28 项全过；未上板 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
 
@@ -397,3 +399,11 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 - 对外接口：固件的模块函数接口沿用原有定义；调试脚本布局和新增惯量设置命令须配套新固件。
 - 注意事项和踩过的坑：pitch 惯量默认 0；在 IMU 模式下启用 pitch 加速度前馈前，须先处理软限位截断时的前馈尖峰，详见子工程笔记。
 - 下一步：按子工程笔记烧录配套固件，完成 yaw、pitch 实车阶跃对比。
+
+## 2026-11-28 C 板接收链路复核，同日改了前三条
+
+- Gimbal_test_RS05 的 USART1 + DMA 已经由 CubeMX 生成，和 .ioc 一致；ARM Debug 编译 0 警告；`pc_link.c` 在电脑上跑 PROTOCOL.md 的向量和边界情况 17 项全过。没烧、没上板。
+- 查出的问题（细节见 Gimbal_test_RS05/notes.md「接收链路复核」，前三条的改法见那边下一节「按复核改第 1~3 条」）：IMU 没好时上位机已使能，云台会被 `gimbal_fault` 锁在 RELAX，底盘、发射却照常动；CAR_STATUS 的 mode、flags 填 0，RM-Link 界面一直显示“无力”“未使能”，看不到急停锁存；`PcLink_DMA_Start` 失败就进 `Error_Handler`、重开时清标志的顺序有个很小的窗口。
+- 改了以后：IMU 无效时 robot_cmd 全部无力（`RobotCmd_Update` 多了 `const InsFeedback_t *` 参数）；CAR_STATUS 填 mode 和 flags 的 ENABLE / ESTOP；接收只在 `PcLink_DMA_Process` 里开和重开，先清标志再开。ARM 0 警告，robot_cmd + pc_link + pc_link_dma 主机测试 28 项全过。没烧、没上板。Shared 的改动记在第 7 节表里。
+- 上板前车端 ESP32 要换成两个方向都透传的固件：RM-Link 现在的车端固件不把串口收到的发回上位机，还自己回心跳和状态。
+- 工作区里另有 F405_Project 的 CAN1 位时序改动（can.c 和 .ioc，2026-11-24：Prescaler 3 → 2、BS1 9 → 16 TQ、SJW 1 → 4，还是 1 Mbps，采样点约 71% → 81%），和这次无关，F405_Project/notes.md 里没记，提交时注意。

@@ -3,15 +3,16 @@
 #include "main.h"
 #include "can.h"
 #include "spi.h"
+#include "usart.h"
 
 #include "can_bus.h"
 #include "chassis_link.h"
 #include "rs05.h"
 #include "BMI088.h"
 #include "gimbal.h"
-#include "gimbal_test_cmd.h"
 #include "shoot.h"
-#include "shoot_test_cmd.h"
+#include "robot_cmd.h"
+#include "pc_link_dma.h"
 #include "ins.h"
 #include "tim.h"
 
@@ -75,6 +76,12 @@ void Robot_Init(void)
         Error_Handler();
     }
 
+    /* 上位机经 ESP32 来的指令：USART1（丝印 UART2，PA9 TX / PB7 RX）接车端 ESP32 的 Serial2，921600 */
+    if (PcLink_DMA_Start(&huart1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
     robot_last_tick = HAL_GetTick();
 }
 
@@ -104,11 +111,10 @@ void Robot_Loop(void)
     INS_GetFeedback(&imu);
     Gimbal_SetImu(&imu);
 
-    /* 1. 指令：测试工程用调试变量；合并后换成 robot_cmd */
+    /* 1. 指令：上位机经 ESP32 发来的控制帧，掉线、急停、没使能、IMU 没好时全部无力 */
     Gimbal_GetFeedback(&feedback);
-    GimbalTestCmd_Update(now, &feedback, &gimbal_cmd, &chassis_cmd);
+    RobotCmd_Update(now, &imu, &feedback, &gimbal_cmd, &chassis_cmd, &shoot_cmd);
     Gimbal_SetCmd(&gimbal_cmd);
-    ShootTestCmd_Update(&shoot_cmd);
     Shoot_SetCmd(&shoot_cmd);
 
     /* 2. 控制：模块分别更新，不在模块内部发送 CAN 帧 */
@@ -118,7 +124,6 @@ void Robot_Loop(void)
     /* 3. 发送：所有模块算完后，每路 CAN 每周期只发一次。RS05 的反馈只靠应答，
           所以每个电机每周期都要发一帧（RELAX 时是停止帧）。 */
     (void)RS05_Manager_SendAll(&robot_can1);
-
     /* 板间指令 0x110 发给底盘板（两块板之间那路，云台板默认 CAN1），每 CHASSIS_LINK_PERIOD_MS 一帧。放在 SendAll 后面：
        邮箱不够时先让电机帧进邮箱。发 0x110 的那一周期，两个 RS05 加 0x110 正好占满 3 个发送邮箱。
        CAN1 在 .ioc 里开了自动重发：RS05 的应答比这三帧都优先，仲裁输了要靠重发（根目录 notes.md 第 4 节）。
@@ -153,6 +158,18 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     {
         DJI_MotorManager_ProcessRxFrame(&robot_can2, &header, data);
     }
+}
+
+/* HAL 的串口回调：USART1 是上位机那路。空闲（一段数据收完）或 DMA 转满一圈时记下写到的位置，主循环里再拆帧 */
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+    PcLink_DMA_UpdateSize(huart, Size);
+}
+
+/* 串口出错（噪声、帧错误、溢出）时 HAL 会停掉接收，主循环里重开 */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+    PcLink_DMA_HandleError(huart);
 }
 
 /* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（读完加速度计接着读陀螺仪，读完才置 ready），不转就永远没有样本。 */

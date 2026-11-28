@@ -1233,3 +1233,61 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - yaw：模式 1、2 各打 `pid_step.py yaw 10`、`yaw 2`，和「车上调 yaw」「烧录后复查」的数比（角度环 8、模式 2：10° 超调 3.3~4.4°、到 90% 约 0.14 s）。看“加速那一半”：落后就 `--inertia 0.025` 往上加，超前就往下减。软齿轮、齿隙模型里没有，模式 2 以车上为准。
 - pitch：J 没量，先 0。拿 `pid_step.py pitch 3 --inertia 0.005` 起，看“加速那一半”往上加。**模式 2 下 pitch 顶在软限位时会出前馈尖**：目标被限位截住的那个周期，offset 跳一格（「yaw 超调怎么解决」最后一条）让斜坡速度 0 → ±1°/s → 0，角加速度 ±1000°/s²，前馈是 ±J × 26 A（J 0.01 时 ±0.26 A、1 ms）。yaw 不限位、模式 1 offset 恒为 0，都没有这个问题。pitch 要在模式 2 开前馈的话，先把那条修了（目标被限位截住时斜坡速度清零，或者按指令本身的变化算）。
 - 调好的 J 写回 `gimbal_config.h`。
+
+## 2026-11-28 robot_cmd 换掉 TestCmd（代码写好、电脑上验过；.ioc 改了但还没生成，ARM 没编、没烧）
+
+### 改了什么
+- `.ioc` 开 USART1（丝印 UART2，PA9 TX / PB7 RX，921600 8N1）：RX DMA2 Stream2 循环、TX DMA2 Stream7 普通，USART1 和两个 DMA 中断优先级 5。是直接改的 .ioc 文本，**要在 CubeMX 里打开看一眼（USART1、DMA、NVIC 三处）再 GENERATE CODE**，生成以后才有 `usart.c/.h`。接线：C 板 PA9 → ESP32 GPIO16（RX），PB7 ← ESP32 GPIO17（TX），共地。
+- 新增 `App/robot_cmd/`（robot_cmd.c/.h、robot_cmd_config.h）和 `Shared/Link/pc_link.c/.h`。robot.c 第 1 步换成 `RobotCmd_Update`；CMakeLists 去掉 `test_cmd` 两个 .c 和头文件目录，加 robot_cmd、pc_link。`App/test_cmd/` 文件留着，HostTest、HostTest_RS05、CarSim 还用 gimbal_test_cmd.c 驱动场景。
+- 控制帧沿用 RM-Link 的 `0x0102`（16 B），Upper_Computer 不用改。映射：没使能 / RELAX / AUTO → 全部无力；FOLLOW、PRECISE → 云台 IMU + 底盘跟随（PRECISE 的 30% 限速没做）；SPIN → 小陀螺；INDEPENDENT → 不跟随（wz 不用）。云台实际不在 IMU 时跟随、小陀螺降成不跟随（从 gimbal_test_cmd 搬来）。yaw / pitch 是对地目标（0.01°），vx / vy mm/s。发射：FRICTION → SPINUP，再加 FIRE → FEED，单发当连发，转速 `ROBOT_CMD_FRICTION_RPM` 3000、`ROBOT_CMD_FEEDER_RPM` 1000（主机模型用过的值，实车没定）。
+- 安全：控制帧 100 ms 没到全部无力（上电全 0 就是无力，不用单独的标志）；急停 `0x0002` active=1 或控制帧 flags 的 ESTOP 位锁住，只有 `0x0002` active=0 能解，回 ACK（0x0407）。掉线恢复后不用先发 RELAX，直接按新帧动（RM-Link 协议就是这样定的）。
+- 回帧：CAR_STATUS 20 Hz，只填 heading（IMU yaw − 编码器 yaw）、gimbal_yaw、gimbal_pitch（对地，0.01°），上位机无力时拿它同步目标；心跳只回 src=0 的，state 在控制中 0、否则 2（只开 RM-Tuner 时显示“主控 · 无力”）。一个周期要发的帧拼在一个 64 B 缓冲里一次 DMA 发，上次没发完这个周期就不回。
+- 接收：（第一版）DMA 循环收 256 B，每周期读 NDTR 喂解析器；后来改成空闲回调，见下面“同日再后来”。
+
+### 验证（都在电脑上）
+- scratchpad 里写了个桩（UART、DMA 的假 HAL）把 robot_cmd.c + pc_link.c 跑了一遍：RM-Link 的测试向量、噪声和假 SOF、各模式映射、跟随降级、100 ms 超时边界、RM-Tuner 的急停帧和 ACK、控制帧 ESTOP 位锁存、心跳回显、发送忙时不回、环形缓冲绕圈、CRC16 错、出错重开 DMA，全过。两个文件 -Wall -Wextra -Wconversion 0 警告。
+- 同日后来：`PcLink_Feed` 改成按字段分状态的 enum 状态机（`PcLink_State_e`：WAIT_SOF → LEN_L → LEN_H → SEQ → CRC8 → CMD_L → CMD_H → DATA → CRC16_L → CRC16_H），为了好读，行为不变；帧头校验不过时把后 4 个字节重新喂一遍（`PcLink_Resync`）。上面那套测试重跑全过，另加拆帧用例（长度 0、最长 180、前面 1~4 个 0xA5、噪声里夹几十帧、翻一位只丢那一帧）也过。
+- 同日再后来（读着太抽象，照自己 ELRS 工程的 `ELRS_DMA.c` + `elrs_crsf.c` 的结构重写，行为不变）：
+  - `Shared/Link/pc_link_dma.c/.h`：`HAL_UARTEx_ReceiveToIdle_DMA` 循环接收、关半满中断；`HAL_UARTEx_RxEventCallback` 里 `PcLink_DMA_UpdateSize` 只记 DMA 写到的位置（1 个 volatile），`HAL_UART_ErrorCallback` 里 `PcLink_DMA_HandleError` 置重开标志；主循环 `PcLink_DMA_Process` 把上次位置到这次位置之间的字节逐个交给 `PcLink_RxByte`；`PcLink_DMA_Send` 拷一份再 DMA 发，上次没发完返回忙。两个回调在 robot.c。
+  - `pc_link.c`：和 elrs_crsf 一样全用文件内静态变量，没有解析器结构体和帧结构体。`PcLink_RxByte` 是 10 个状态的 enum 状态机，收齐一帧在 `PcLink_ProcessFrame` 里按命令码存结果；对外 `PcLink_GetRobotCmd`（在线且没急停返回 1）、`PcLink_TakeHeartbeat`、`PcLink_TakeEstopAck`、`PcLink_Pack`（发送序号自己管）。超时 `PC_LINK_TIMEOUT_MS` 100 从 robot_cmd_config.h 挪到 pc_link.h，用 `HAL_GetTick`。急停帧的结构体删了，直接读 data[0]。
+  - `robot_cmd.c` 只剩翻译（`RobotCmd_Update` 里 1~6 步）和 `RobotCmd_SendReplies`，没有 Init 了，robot.c 里改成 `PcLink_DMA_Start(&huart1)`。
+  - 测试按空闲回调重写（假 HAL 模拟 DMA 写环形缓冲、全满和空闲回调）：RM-Link 向量、噪声和假 SOF、各模式、超时边界、RM-Tuner 急停帧和 ACK、心跳、发送忙、绕圈、CRC16 错、长度 0 / 180、出错重开，全过；三个文件 -Wall -Wextra -Wconversion 0 警告。
+- 没做：CubeMX 生成、ARM 编译、上板。HostTest_RS05、CarSim 没跑（这台机器没 cmake），它们编的文件这次没改。
+
+### 要知道的
+- **tools/ 里的 OpenOCD 脚本（gimbal_watch、pid_step、yaw_friction、csp_hold、pitch_gravity、play_test、shoot_watch）都读写 `gimbal_test` / `shoot_test`**，test_cmd 不编进去以后这些脚本找不到符号，用不了。定了（2026-11-28）：先这样，调 PID 时开 RM-Link 给目标，脚本暂时不用；以后要用再说（改脚本或临时把 test_cmd 编回来）。
+- 上位机有 `CAR_STATUS` 才能同步目标：C 板不在线时 RM-Link 的目标停在 0，使能那一下云台会按斜坡转到对地 0°。
+
+## 2026-11-28 接收链路复核（只查了，代码没改）
+
+### 状态
+- 上一节说的“.ioc 没生成、ARM 没编”已经过时：CubeMX 生成过了（`usart.c/.h`，dma.c 的 Stream2/7，it.c 的 USART1、DMA2_Stream2/7 三个中断，main.c 的 `MX_USART1_UART_Init`，hal_conf 打开 UART，cmake 加了 hal_uart），和 .ioc 对得上：USART1 921600 8N1，RX DMA2 Stream2 通道 4 循环，TX Stream7 通道 4 普通，三个中断优先级 5，和 SPI1 的 Stream0/3 不冲突。APB2 84 MHz、16 倍过采样，实际约 923077 bps，偏 +0.16%。
+- ARM Debug 编译（%TEMP% 里，CLion 的 cmake/ninja）：-Wall 0 警告，FLASH 77520 B、RAM 12128 B。没烧、没上板。
+- 电脑上单独编 `pc_link.c`（MinGW，-Wall -Wextra -Wconversion 0 警告）跑了 17 项，全过：打包心跳和 PROTOCOL.md 的向量逐字节一致；心跳、CHASSIS_CMD 向量能解；100 ms 在线、101 ms 掉线；前面多 0xA5、假帧头 `A5 06 A5`；len 181 的帧头丢掉；flags.ESTOP 锁存、下一帧不带也还锁着、0x0002 active=0 解开、ACK 的 seq 对得上。测试在 %TEMP%\pclink_hosttest，没放进工程。
+- 工程里的 HAL 是 F4 1.8.5：DMA 接收时任何串口错误（PE/FE/NE/ORE）都按阻塞错误处理，HAL 停掉接收，DMA abort 完再调 `HAL_UART_ErrorCallback`；循环模式下 NDTR 等于缓冲长度时，空闲回调给的 Size 是 256。pc_link_dma 的写法和这两点对得上。
+
+### 查出来的问题（按轻重；第 1~3 条同日按建议改了，见下一节）
+1. **IMU 还没好时上位机已经切了模式**（上电后升温、标定那几秒，或者上位机开着时 C 板掉电重启）：robot_cmd 照样给云台 IMU 模式，`Gimbal_UpdateMode` 看到 `gimbal_imu.valid == 0` 就置 `gimbal_fault`，云台锁在 RELAX。同时底盘的 FOLLOW / SPIN 被降成 NO_FOLLOW，vx、vy 照收，升温、标定时车能被开走；发射只看 FRICTION / FIRE，云台软着也能开摩擦轮、拨弹。IMU 好了以后云台也不会自己进闭环，要在 RM-Link 上按一次 V 再切回模式，或者急停一下再解。改法待定：`RobotCmd_Update` 多传一个 `const InsFeedback_t *`（第 2 节第 1 条允许用 ins 的 Feedback 类型），valid 为 0 时当没使能，全部无力：云台不会被锁，标定时车不动，IMU 好了就按当前帧动，和掉线恢复是同一条规则；代价是 IMU 坏了底盘也开不了。另一种是只让云台在 valid 为 0 时给 RELAX、发射要求云台实际在 IMU，底盘保留降级。
+2. **CAR_STATUS 的 mode、flags 填 0，RM-Link 界面一直是“无力”“未使能”**：app.js 不止用 heading、gimbal_yaw、gimbal_pitch，还用 `car.mode` 显示模式，`car.flags` 出“急停锁存 / 已使能 / 未使能 / 摩擦轮”几个标签和开火动画，`err_code` 出“电机正常 / 失控保护”，`battery_mv` 是电量条（0 显示 0.0 V）。现在从界面上看不出 C 板有没有真的使能、急停锁存解没解（RM-Link 不认 0x0407 的 ACK）。robot_cmd.c 回状态那段的注释“上位机现在只用 heading、gimbal_yaw、gimbal_pitch”也不对。至少要填 mode 和 flags 的 ENABLE、ESTOP 两位；pc_link 得另给出急停锁存状态，现在 `PcLink_GetRobotCmd` 返回 0 时分不清是掉线还是急停。
+3. **启动、重开的两处小毛病**：① `Robot_Init` 里 `PcLink_DMA_Start` 失败就进 `Error_Handler`（关中断死循环）。`HAL_UARTEx_ReceiveToIdle_DMA` 打开 EIE 的那一下要是正好碰上串口错误，中断里会把接收停掉，函数返回 HAL_ERROR。只有 ESP32 正在发数据时才可能碰上，概率很低，但会卡死整板；主循环本来就有重开逻辑，失败时置重开标志就行。② `PcLink_DMA_Process` 里重开成功以后才把 `pc_link_restart_pending` 清 0：这中间（零点几微秒）再出一次错，中断置的 1 会被覆盖，接收停了也不再重开，C 板一直无力到复位。先清 0 再重开、失败再置 1，就没有这个窗口。
+4. 知道就行：CRC16 错时整帧丢掉，不回头找 SOF。PROTOCOL.md 写的是“任何校验失败从下一字节重新找 SOF”，RM-Link 的解析器也是从第 2 个字节重扫。位翻转时两种做法没区别；丢字节时（串口出错重开、DMA 被追上）截断的那帧会把后面一帧的开头当 data 吞掉，多丢一帧（主机测试第 7 项）。50 Hz 控制帧、100 ms 超时，多丢一帧还在超时以内，不改。
+5. RM-Link 的发送频率滑条最低 10 Hz：10 Hz 时帧间隔正好等于 100 ms 超时，会一会儿有力一会儿无力。默认 50 Hz 没事，别调到 20 Hz 以下。
+
+### 上板前要准备的
+- 车端 ESP32 要两个方向都透传。RM-Link 的 `esp32_car.ino` 默认 `FORWARD_TO_UART 0`，开了也只往串口转、不把串口收到的发回去，还自己回心跳和 CAR_STATUS（云台角填的是目标值），C 板的回帧到不了上位机。RM-Tuner 的 `esp32_tuner_car.ino`（CAR_BRIDGE_ONLY）两个方向都转，但自己也回一个 state 0 的心跳。ESP-NOW 目录里自己写的那版还没放进来。
+
+## 2026-11-28 按复核改第 1~3 条（ARM 0 警告、电脑上验过；没烧、没上板）
+
+### 改了什么
+- 第 1 条：`RobotCmd_Update` 第二个参数加 `const InsFeedback_t *imu`（robot.c 传 `&imu`，就是同一周期传给 `Gimbal_SetImu` 的那份）。`imu->valid == 0` 时当没使能，云台、底盘、发射全部无力，所以云台不会因为“IMU 模式 + IMU 无效”置 `gimbal_fault`；IMU 好了就按当前帧动（和掉线恢复一样）。代价：BMI088 坏了（valid 一直 0）底盘也开不了。没接 24 V 时 INS 过了 `INS_HEAT_TIMEOUT_MS` 会不管温度直接标定，valid 照样会变 1。跟随降级那段留着：电机掉线时云台被锁在 RELAX，底盘照旧降成不跟随。
+- 第 2 条：`pc_link` 加 `PcLink_IsEstop()`（返回急停锁存）。CAR_STATUS 的 `mode` 填本板这个周期在执行的上位机模式（无力时 0，AUTO 也算无力），`flags` 填 ENABLE（在执行）和 ESTOP（锁着）两位；心跳的 state 和 ENABLE 同一个判断。`RobotCmd_SendReplies` 的参数从 `active` 换成这个 `mode`。别的字段还是 0（RM-Link 电池显示 0.0 V、“电机正常”）。
+- 第 3 条：`PcLink_DMA_Start` 只记串口、置 `pc_link_restart_pending`，真正开始接收放到第一次 `PcLink_DMA_Process`，和出错重开走同一段；Start 只在 huart 为 NULL 时返回 HAL_ERROR，robot.c 里的 `Error_Handler` 不用动。重开那段改成先清标志、再 Abort、再开，开失败再置 1。`HAL_UART_AbortReceive` 不能省：HAL 1.8.5 的 `UART_DMAError`（发送 DMA 出错也走它）只调 `UART_EndRxTransfer`，不清 DMAR、不停接收 DMA，接着直接开会因为 DMA 还在 BUSY 返回错误。
+
+### 验证
+- ARM Debug 增量编译 0 警告，FLASH 77520 → 77588 B，RAM 12128 B 没变。用工程自己的编译命令加 `-Wextra -Wconversion -fsyntax-only` 单独过了 robot_cmd.c、pc_link.c、pc_link_dma.c、robot.c，0 警告（塞一个故意窄化的头文件试过，这套检查能报出警告）。
+- 电脑上把 robot_cmd.c + pc_link.c + pc_link_dma.c + user_math.c 连起来编（HostTest 的假 main.h 加上 UART / DMA 的类型，假 HAL 模拟 DMA 写环形缓冲、空闲 / 全满回调、发送），28 项全过：Start 不碰 HAL、第一次 Process 才开接收；开接收失败下个周期再开；开的同时来一次错误回调，标志不被覆盖、下个周期又重开（拿改之前的 pc_link_dma.c 跑同一套，挂在这一项）；IMU 无效时 FOLLOW + 摩擦轮全部无力、状态帧 mode 0 / flags 0、心跳 state 2；IMU 好了云台 IMU、底盘先降级再跟随、发射 SPINUP、状态帧 mode 1 / ENABLE；急停时状态帧只有 ESTOP、回 ACK，解除后小陀螺 mode 2 / ENABLE；AUTO 无力；IMU 中途失效、恢复；停发 100 ms 在线、150 ms 无力。测试在 %TEMP%\robotcmd_hosttest，没放进工程。
+
+### 还剩的
+- 第 4、5 条没改（见上一节）。
+- 电机掉线、云台被锁在 RELAX 时，发射还是只看 FRICTION / FIRE，能开摩擦轮、拨弹；要的话在发射那步加“云台实际在 IMU”。
+- ELRS 工程的 `ELRS_DMA.c`（C:\Clion\ELRS、C:\Clion\Embedded-Study、Chassis_BareMetal、Chassis_FreeRTOS、Fruit-picking robot 五份 md5 相同）重开时也是开成功以后才清 `elrs_restart_pending`，有同一个小窗口，没改。
