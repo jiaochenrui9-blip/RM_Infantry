@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RM-Tuner 无线调参</title>
+  <link rel="icon" type="image/x-icon" href="favicon.ico">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M5 19h5l3-9 5 14 3-9h6"/></svg>
+      <span class="brand-name">RM-Tuner</span>
+      <span class="brand-ver" id="ver"></span>
+    </div>
+    <div class="conn">
+      <select id="port" title="发射端 ESP32 插在电脑上的串口"></select>
+      <button class="icon-btn" id="refresh" title="刷新串口列表">
+        <svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+      </button>
+      <select id="baud" title="波特率（和发射端固件一致，默认 921600）">
+        <option>921600</option><option>460800</option><option>115200</option>
+      </select>
+      <button class="btn primary" id="connect">连接</button>
+    </div>
+    <div class="status">
+      <span class="pill" id="st-bridge" title="发射端 ESP32：每 200 ms 报一次链路状态"><i></i><span>发射端</span></span>
+      <span class="pill" id="st-peer" title="车载端 ESP32：发射端最近 600 ms 收到过它的数据"><i></i><span>车载端</span></span>
+      <span class="pill" id="st-car" title="主控：最近 1 s 收到过波形、参数值或应答"><i></i><span>主控</span></span>
+      <span class="stat narrow-hide" title="发射端收到车载端数据的信号强度"><small>RSSI</small><b id="st-rssi">—</b></span>
+      <span class="stat narrow-hide" title="心跳往返时间"><small>RTT</small><b id="st-rtt">—</b></span>
+      <span class="stat" title="每秒收到的波形帧"><small>波形</small><b id="st-wave">—</b></span>
+      <span class="stat" id="st-loss-wrap" title="按车端时间戳算的丢帧率（最近 2 s）"><small>丢帧</small><b id="st-loss">—</b></span>
+    </div>
+    <div class="grow"></div>
+    <label class="switch" title="斜坡走完 100 ms 后，300 ms 里 60% 以上时间电流顶限幅，或 800 ms 里转速换向 5 次以上，自动急停（只看云台）">
+      <input type="checkbox" id="guard" checked><span class="track-sw"></span><span>振荡保护</span>
+    </label>
+    <button class="icon-btn" id="theme" title="切换深色 / 浅色">
+      <svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13z" class="fill"/><circle cx="8" cy="8" r="6.5"/></svg>
+    </button>
+    <button class="btn danger" id="estop" title="车端置无力并锁住（Esc 随时可按）">急停<kbd>Esc</kbd></button>
+  </header>
+
+  <main class="layout">
+    <aside class="panel params">
+      <div class="panel-head">
+        <div class="seg wide" id="param-tabs" role="tablist"></div>
+      </div>
+      <div class="param-list" id="param-list"></div>
+      <div class="panel-foot">
+        <button class="btn" id="pull" title="让车端把全部参数的当前值发回来">读取全部</button>
+        <button class="btn primary" id="push" disabled>下发改动</button>
+        <button class="btn ghost" id="revert" disabled>撤销</button>
+        <div class="grow"></div>
+        <div class="menu-wrap">
+          <button class="icon-btn" id="more" title="更多">
+            <svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.2" class="fill"/><circle cx="8" cy="8" r="1.2" class="fill"/><circle cx="12.5" cy="8" r="1.2" class="fill"/></svg>
+          </button>
+          <div class="menu" id="more-menu" hidden>
+            <button data-act="diff">和 config.h 对比，生成 #define…</button>
+            <button data-act="export">导出预设（JSON）</button>
+            <button data-act="import">导入预设…</button>
+            <hr>
+            <button data-act="reset">车端恢复默认值…</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <section class="work">
+      <div class="panel scope-panel">
+        <div class="scope-head">
+          <div class="seg" id="wave-tabs"></div>
+          <div class="grow"></div>
+          <div class="seg" id="span-tabs" title="时间窗口；实时模式下滚轮也能缩放"></div>
+          <button class="btn ghost" id="pause">暂停<kbd>Space</kbd></button>
+          <button class="btn ghost" id="clear">清空</button>
+          <button class="btn ghost" id="csv">导出 CSV</button>
+        </div>
+        <div class="legend" id="legend"></div>
+        <div class="scope-wrap" id="scope-wrap">
+          <canvas id="scope"></canvas>
+          <div class="tooltip" id="tip" hidden></div>
+          <div class="empty" id="empty"><div><b id="empty-title">未连接</b><span id="empty-text">选发射端 ESP32 的串口后点「连接」；没带车可以选「离线仿真」先看效果</span></div></div>
+          <div class="paused-hint" id="paused-hint" hidden>已暂停 · 滚轮缩放 · 拖动平移 · 单击放 A / B 游标量周期 · 双击回到实时</div>
+          <div class="banner" id="banner" hidden>
+            <svg viewBox="0 0 16 16" class="banner-icon"><path d="M8 1.8 15 14H1z"/><path d="M8 6v4M8 12v.5" class="stroke-only"/></svg>
+            <div><b id="banner-title"></b><span id="banner-text"></span></div>
+            <button class="btn" id="banner-undo" hidden>撤回这次修改</button>
+            <button class="btn ghost" id="banner-close">知道了</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bottom">
+        <div class="panel excite">
+          <div class="panel-title"><span>激励测试</span></div>
+          <div class="form">
+            <label>对象</label><div class="seg" id="ex-axis"></div>
+            <label>波形</label>
+            <div class="row"><div class="seg" id="ex-kind"></div>
+              <label for="ex-amp" class="inline-label">幅值</label><input type="number" id="ex-amp" step="any" list="ex-amps"
+                title="可以直接输，也可以从常用值里选；负数是反方向"><span class="unit" id="ex-unit"></span>
+              <datalist id="ex-amps"></datalist></div>
+            <label for="ex-freq">频率</label>
+            <div class="row"><input type="number" id="ex-freq" step="any" min="0.05"><span class="unit">Hz</span>
+              <label for="ex-dur" class="inline-label">时长</label><input type="number" id="ex-dur" step="100" min="100"><span class="unit">ms</span></div>
+          </div>
+          <div class="excite-actions">
+            <button class="btn primary" id="ex-send">发送激励</button>
+            <button class="btn" id="ex-stop">停止</button>
+            <span class="ex-status" id="ex-status"></span>
+          </div>
+          <p class="hint" id="ex-hint"></p>
+        </div>
+
+        <div class="panel result">
+          <div class="panel-title">
+            <span>响应分析</span><span class="sub" id="res-title"></span>
+            <div class="grow"></div>
+            <button class="btn ghost small" id="res-redo" disabled>重新分析</button>
+          </div>
+          <div class="tiles" id="res-tiles" hidden></div>
+          <div class="sweep" id="sweep" hidden>
+            <div class="sweep-head"><span>扫频记录</span><button class="btn ghost small" id="sweep-clear">清空</button></div>
+            <table><thead><tr><th>频率</th><th>增益</th><th>dB</th><th>相位</th></tr></thead><tbody id="sweep-body"></tbody></table>
+          </div>
+          <div class="empty-note" id="res-empty">发一次阶跃或正弦激励，这里给出超调、稳定时间、跟随误差，或者增益和相位</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="logbar">
+    <button class="log-toggle" id="log-toggle" title="展开日志">日志</button>
+    <span class="log-last" id="log-last"></span>
+    <span class="grow"></span>
+    <span class="keys"><kbd>Esc</kbd> 急停　<kbd>Space</kbd> 暂停波形　<kbd>↑</kbd><kbd>↓</kbd> 调参数（Shift ×10）　<kbd>Enter</kbd> 下发</span>
+  </footer>
+  <div class="drawer" id="log-drawer" hidden><div class="log-list" id="log-list"></div></div>
+  <div class="offline" id="offline" hidden>和本地服务断开了，正在重连…（程序关掉了的话重新打开 RM-Tuner）</div>
+
+  <dialog id="diff-dialog">
+    <form method="dialog" class="dlg">
+      <h2>和 config.h 不一样的参数</h2>
+      <p class="dlg-sub" id="diff-sub"></p>
+      <div class="diff-wrap">
+        <table class="diff-table">
+          <thead><tr><th></th><th>参数</th><th>宏</th><th class="num">config.h</th><th class="num">当前</th></tr></thead>
+          <tbody id="diff-body"></tbody>
+        </table>
+      </div>
+      <pre class="code" id="diff-code"></pre>
+      <div class="dlg-actions">
+        <span class="dlg-note">只替换数值，后缀、括号、注释位置照原样；复制后按文件贴回对应的行</span>
+        <span class="grow"></span>
+        <button value="close" class="btn">关闭</button>
+        <button type="button" class="btn primary" id="diff-copy">复制 #define</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" class="dlg small">
+      <h2 id="cf-title"></h2>
+      <p id="cf-text"></p>
+      <div class="dlg-actions">
+        <span class="grow"></span>
+        <button value="cancel" class="btn">取消</button>
+        <button value="ok" class="btn primary" id="cf-ok">确定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# RM-Link 的图标（package.json 的 buildResources），根目录 .gitignore 的 build/ 会把它也忽略
+!electron/build/

@@ -1,0 +1,6 @@
+# sdkconfig 不进 git，和 IDF 默认值不一样的几项记在这里，删掉 sdkconfig 重新生成时用
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# 链路任务每圈等串口 1 个 tick，1 kHz 时是 1 ms
+CONFIG_FREERTOS_HZ=1000

@@ -1274,7 +1274,7 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 5. RM-Link 的发送频率滑条最低 10 Hz：10 Hz 时帧间隔正好等于 100 ms 超时，会一会儿有力一会儿无力。默认 50 Hz 没事，别调到 20 Hz 以下。
 
 ### 上板前要准备的
-- 车端 ESP32 要两个方向都透传。RM-Link 的 `esp32_car.ino` 默认 `FORWARD_TO_UART 0`，开了也只往串口转、不把串口收到的发回去，还自己回心跳和 CAR_STATUS（云台角填的是目标值），C 板的回帧到不了上位机。RM-Tuner 的 `esp32_tuner_car.ino`（CAR_BRIDGE_ONLY）两个方向都转，但自己也回一个 state 0 的心跳。ESP-NOW 目录里自己写的那版还没放进来。
+- 车端 ESP32 要两个方向都透传。RM-Link 的 `esp32_car.ino` 默认 `FORWARD_TO_UART 0`，开了也只往串口转、不把串口收到的发回去，还自己回心跳和 CAR_STATUS（云台角填的是目标值），C 板的回帧到不了上位机。RM-Tuner 的 `esp32_tuner_car.ino`（CAR_BRIDGE_ONLY）两个方向都转，但自己也回一个 state 0 的心跳。ESP-NOW 目录里自己写的那版还没放进来。（同日写好了：两个方向按帧透传、不替 C 板回心跳，见 ESP-NOW/notes.md 最后一节）
 
 ## 2026-11-28 按复核改第 1~3 条（ARM 0 警告、电脑上验过；没烧、没上板）
 

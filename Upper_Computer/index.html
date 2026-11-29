@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN" data-team="blue">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RM-Link 上位机</title>
+  <link rel="stylesheet" href="css/style.css?v=1.0.3" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+        <polygon points="20,2 36,11 36,29 20,38 4,29 4,11" fill="none" stroke="currentColor" stroke-width="2.5"/>
+        <path d="M13 26 L20 12 L27 26 M16 21 H24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <div class="brand-name">RM<span>·</span>LINK</div>
+        <div class="brand-sub">机器人遥控上位机 v1.0</div>
+      </div>
+    </div>
+
+    <div class="pills">
+      <div class="pill" id="pill-link"><i class="dot"></i><span class="k">链路</span><b id="v-link">未连接</b></div>
+      <div class="pill"><span class="k">RSSI</span><b id="v-rssi">--</b><em>dBm</em></div>
+      <div class="pill"><span class="k">RTT</span><b id="v-rtt">--</b><em>ms</em></div>
+      <div class="pill"><span class="k">丢包</span><b id="v-loss">--</b><em>%</em></div>
+      <div class="pill"><span class="k">TX</span><b id="v-txhz">0</b><em>Hz</em></div>
+      <div class="pill"><span class="k">RX</span><b id="v-rxhz">0</b><em>Hz</em></div>
+      <div class="pill battery"><span class="k">电池</span>
+        <div class="batt"><div class="batt-fill" id="batt-fill"></div></div><b id="v-batt">--</b><em>V</em></div>
+    </div>
+
+    <div class="conn">
+      <select id="sel-transport" title="传输方式">
+        <option value="sim">模拟车 (无硬件)</option>
+        <option value="serial">串口 → ESP32 发射端</option>
+      </select>
+      <select id="sel-baud" title="波特率">
+        <option>115200</option><option>460800</option><option selected>921600</option><option>2000000</option>
+      </select>
+      <button class="btn primary" id="btn-connect">连接</button>
+      <button class="btn icon" id="btn-team" title="切换红/蓝方配色">◐</button>
+      <button class="btn icon" id="btn-full" title="全屏 + 键盘锁定 (可拦截 Ctrl+W)">⛶</button>
+      <button class="btn icon" id="btn-help" title="键位说明 (`)">?</button>
+      <button class="estop" id="btn-estop" title="急停 (Space)">
+        <span class="estop-ring"></span><span class="estop-txt">急停</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- ============ 左栏 ============ -->
+    <aside class="side left">
+      <section class="card">
+        <h3>运行模式 <small>G 循环</small></h3>
+        <div class="modes" id="modes"></div>
+      </section>
+
+      <section class="card">
+        <h3>功能</h3>
+        <div class="toggles">
+          <button class="tgl" id="tgl-fric"><i></i>摩擦轮<kbd>R</kbd></button>
+          <button class="tgl" id="tgl-rcraw"><i></i>发送原始键鼠<kbd>—</kbd></button>
+          <button class="tgl on" id="tgl-kb"><i></i>键鼠输入<kbd>—</kbd></button>
+          <button class="tgl on" id="tgl-pad"><i></i>手柄输入<kbd>—</kbd></button>
+        </div>
+        <div class="level">
+          <div class="level-head"><span>速度档位</span><b id="v-level">60%</b><small>滚轮调节</small></div>
+          <div class="level-bar" id="level-bar"></div>
+        </div>
+      </section>
+
+      <section class="card params">
+        <h3>参数 <button class="btn tiny" id="btn-push-params">下发到车</button></h3>
+        <label>最大速度 <b id="pv-maxv"></b><input type="range" id="p-maxv" min="500" max="5000" step="100" /></label>
+        <label>最大角速度 <b id="pv-maxw"></b><input type="range" id="p-maxw" min="1000" max="12000" step="250" /></label>
+        <label>小陀螺转速 <b id="pv-spin"></b><input type="range" id="p-spin" min="2000" max="15000" step="250" /></label>
+        <label>加速度 (斜坡) <b id="pv-acc"></b><input type="range" id="p-acc" min="1000" max="20000" step="500" /></label>
+        <label>鼠标灵敏度 <b id="pv-sens"></b><input type="range" id="p-sens" min="0.01" max="0.4" step="0.01" /></label>
+        <label>发送频率 <b id="pv-rate"></b><input type="range" id="p-rate" min="10" max="200" step="10" /></label>
+        <label>失控保护 <b id="pv-fs"></b><input type="range" id="p-fs" min="100" max="1000" step="50" /></label>
+      </section>
+    </aside>
+
+    <!-- ============ 中间 ============ -->
+    <section class="center">
+      <div class="stage" id="stage">
+        <canvas id="field"></canvas>
+        <div class="lock-hint" id="lock-hint">
+          <div class="lock-ico">⌖</div>
+          <div>点击画面进入操控</div>
+          <small>鼠标锁定 · WASD 移动 · Esc 退出</small>
+        </div>
+        <div class="stage-tools">
+          <button class="btn tiny" id="btn-follow">视角: 跟随</button>
+          <button class="btn tiny" id="btn-reset">复位 (B)</button>
+        </div>
+        <div class="banner" id="banner"></div>
+      </div>
+
+      <div class="deck">
+        <div class="card kb">
+          <h3>键盘</h3>
+          <div class="keys" id="keys"></div>
+        </div>
+        <div class="card mouse">
+          <h3>鼠标</h3>
+          <div class="mouse-body">
+            <div class="mb l" id="m-l">L<small>开火</small></div>
+            <div class="mb r" id="m-r">R<small>自瞄</small></div>
+            <div class="wheel" id="m-wheel"></div>
+            <div class="mpad"><i id="m-dot"></i></div>
+          </div>
+        </div>
+        <div class="card joy">
+          <h3>虚拟摇杆</h3>
+          <canvas id="joy"></canvas>
+        </div>
+        <div class="card out">
+          <h3>下发指令 <small id="v-seq">seq 0</small></h3>
+          <div class="out-grid">
+            <div><span>vx</span><b id="o-vx">0</b><em>mm/s</em></div>
+            <div><span>vy</span><b id="o-vy">0</b><em>mm/s</em></div>
+            <div><span>wz</span><b id="o-wz">0</b><em>mrad/s</em></div>
+            <div><span>yaw</span><b id="o-yaw">0.0</b><em>°</em></div>
+            <div><span>pitch</span><b id="o-pitch">0.0</b><em>°</em></div>
+            <div><span>flags</span><b id="o-flags">00</b><em>hex</em></div>
+          </div>
+          <div class="src" id="o-src">输入源: 键鼠</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 右栏 ============ -->
+    <aside class="side right">
+      <section class="card">
+        <h3>车辆状态 <span class="tag" id="car-online">离线</span></h3>
+        <div class="gauges">
+          <canvas class="gauge" id="g-vx"></canvas>
+          <canvas class="gauge" id="g-vy"></canvas>
+          <canvas class="gauge" id="g-wz"></canvas>
+        </div>
+        <div class="stats">
+          <div><span>模式</span><b id="s-mode">--</b></div>
+          <div><span>航向</span><b id="s-head">--</b></div>
+          <div><span>云台 Y/P</span><b id="s-gimbal">--</b></div>
+          <div><span>温度</span><b id="s-temp">--</b></div>
+          <div><span>CPU</span><b id="s-cpu">--</b></div>
+          <div><span>里程</span><b id="s-odo">0.00 m</b></div>
+        </div>
+        <div class="chips" id="err-chips"></div>
+      </section>
+
+      <section class="card">
+        <h3>曲线 <small>指令 vs 实测 (10 s)</small></h3>
+        <canvas id="chart"></canvas>
+        <div class="legend">
+          <span><i style="background:var(--accent)"></i>vx 指令</span>
+          <span><i style="background:var(--ok)"></i>vx 实测</span>
+          <span><i style="background:var(--warn)"></i>wz 实测</span>
+        </div>
+      </section>
+
+      <section class="card monitor">
+        <div class="tabs">
+          <button class="tab on" data-tab="frames">帧监视</button>
+          <button class="tab" data-tab="events">事件日志</button>
+          <span class="spacer"></span>
+          <button class="btn tiny" id="btn-pause">暂停</button>
+          <button class="btn tiny" id="btn-clear">清空</button>
+        </div>
+        <div class="counters">
+          <span>TX <b id="c-tx">0</b></span>
+          <span>RX <b id="c-rx">0</b></span>
+          <span>CRC8✗ <b id="c-crc8">0</b></span>
+          <span>CRC16✗ <b id="c-crc16">0</b></span>
+          <span>丢弃 <b id="c-drop">0</b></span>
+        </div>
+        <div class="log" id="log-frames"></div>
+        <div class="log hidden" id="log-events"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div class="modal hidden" id="help">
+    <div class="modal-box">
+      <h2>键位说明 <small>RM 风格</small></h2>
+      <div class="help-grid">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>平移 (云台坐标系)</span></div>
+        <div><kbd>Shift</kbd><span>加速 ×1.5</span></div>
+        <div><kbd>Ctrl</kbd><span>减速 ×0.3</span></div>
+        <div><kbd>Q</kbd><kbd>E</kbd><span>底盘左/右旋 (独立模式)</span></div>
+        <div><kbd>鼠标移动</kbd><span>云台 Yaw / Pitch</span></div>
+        <div><kbd>左键</kbd><span>开火 (需摩擦轮, 长按连发)</span></div>
+        <div><kbd>右键</kbd><span>自瞄 (按住)</span></div>
+        <div><kbd>滚轮</kbd><span>速度档位 ±10%</span></div>
+        <div><kbd>R</kbd><span>摩擦轮开关</span></div>
+        <div><kbd>F</kbd><span>小陀螺开关</span></div>
+        <div><kbd>G</kbd><span>循环切换模式</span></div>
+        <div><kbd>Z</kbd><span>跟随</span><kbd>X</kbd><span>独立</span></div>
+        <div><kbd>C</kbd><span>精准</span><kbd>V</kbd><span>无力</span></div>
+        <div><kbd>1</kbd>–<kbd>6</kbd><span>直接选择模式</span></div>
+        <div><kbd>B</kbd><span>云台回中 / 复位里程</span></div>
+        <div><kbd>Space</kbd><span>急停 (再按解除)</span></div>
+        <div><kbd>Esc</kbd><span>释放鼠标</span></div>
+        <div><kbd>`</kbd><span>打开/关闭本说明</span></div>
+      </div>
+      <p class="note">手柄: 左摇杆平移 · 右摇杆云台 · RT 开火 · LT 自瞄 · LB/RB 左右旋 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Back 急停</p>
+      <p class="note">浏览器默认无法拦截 <kbd>Ctrl</kbd>+<kbd>W</kbd>, 比赛操作请点右上角 ⛶ 进入全屏 (启用键盘锁定)。</p>
+      <button class="btn primary" id="btn-help-close">知道了</button>
+    </div>
+  </div>
+
+  <div class="credit">Created by JJJG</div>
+
+  <script src="js/protocol.js?v=1.0.3"></script>
+  <script src="js/transport.js?v=1.0.3"></script>
+  <script src="js/input.js?v=1.0.3"></script>
+  <script src="js/app.js?v=1.0.3"></script>
+</body>
+</html>

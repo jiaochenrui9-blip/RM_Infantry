@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+build/
+*.spec
+# 打包出来的 exe，用 build_exe.bat 重打
+dist/

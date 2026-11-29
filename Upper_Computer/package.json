@@ -1,0 +1,50 @@
+{
+  "name": "rm-link",
+  "productName": "RM-Link",
+  "version": "1.0.0",
+  "description": "RM-Link 机器人遥控上位机",
+  "author": "JJJG",
+  "license": "UNLICENSED",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/protocol.test.js",
+    "dist:win": "electron-builder --win portable nsis --x64"
+  },
+  "build": {
+    "appId": "com.jjjg.rmlink",
+    "productName": "RM-Link",
+    "copyright": "Created by JJJG",
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron/build"
+    },
+    "files": [
+      "index.html",
+      "css/**",
+      "js/**",
+      "electron/main.js",
+      "electron/build/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "electron/build/icon.ico",
+      "artifactName": "RM-Link-${version}-${arch}-${target}.${ext}"
+    },
+    "portable": {
+      "artifactName": "RM-Link-${version}-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "RM-Link 上位机",
+      "artifactName": "RM-Link-${version}-setup.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.0"
+  }
+}
