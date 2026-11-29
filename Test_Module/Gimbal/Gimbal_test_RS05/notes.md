@@ -1320,4 +1320,62 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 
 ### 上板怎么看（还没做）
 - RM-Link 开着发，调试器里看 `pc_link_robot_tick`（pc_link.c）一直跟着 HAL tick 走、`pc_link_last_position`（pc_link_dma.c）在 0~255 里转，RM-Link 上能看到 C 板的心跳和 CAR_STATUS。
-- 出错不停：RM-Link 在发的时候把 C 板 UART2 的插头拔下来再插回去（断开时 PB7 悬空、断在一帧中间，会出帧错误、噪声），插回以后 `pc_link_robot_tick` 接着更新、云台恢复有力。原来那版这种情况靠主循环重开。
+- 出错不停：RM-Link 在发的时候把 C 板 4-pin 串口（外壳丝印 UART2）的插头拔下来再插回去。板上 RX 有 4.7 kΩ 上拉，拔下时线停在高电平，只截断正在收的那个字节；插回去时触点抖动、又正赶上 ESP32 在发，多半会出帧错误或噪声标志。插回以后 `pc_link_robot_tick` 接着更新、云台恢复有力。原来那版这种情况靠主循环重开。
+
+## 2026-11-29 核对 4-pin 串口（固件没改）
+
+- 用的 USART1（PA9 TX / PB7 RX）就是 C 板带 5V 的 4-pin 口 J30，外壳丝印 UART2：手册附表里“UART 接口（4-pin）”就是 PA9 / PB7，3-pin 口是 USART6（PG14 / PG9，丝印 UART1）。.ioc 和代码不用改；robot.c 的注释写明了是 4-pin 口，编出来的 .bin 和 a903c25 逐字节一样。
+- 接线（C 板 → 车端 ESP32）：1 RXD（PB7）← GPIO17（TX2），2 TXD（PA9）→ GPIO16（RX2），3 GND — GND，4 5V（VCC_5V）。TX、RX 板上各有 4.7 kΩ 上拉到 3.3 V，和 ESP32 的 3.3 V 电平直接接。
+- 4 脚的 5V 先别给 ESP32 供电：手册电源框图给这个口的 5V 只标 100 mA（CAN2 口、5V 激光口也各标 100 mA，VCC_5V 整路 1 A）；ESP32 数据手册里收的时候约 95~100 mA、802.11b 最大功率发的时候约 240 mA，乐鑫建议电源能给 500 mA。做法和 ESP-NOW/notes.md 2026-11-29 那条一样：插电脑看车端日志时只接 TX、RX、GND；上车从 PWM 口的 5V（VCC_5V_M，TPS54540，7 路合计 5 A，要接 24 V）取电进 ESP32 的 5V / VIN。ESP32 插着 USB 时不要再从外面给 5V，板上 USB 和 5V 引脚之间没有二极管的话两路 5V 会顶在一起。
+
+## 2026-11-29 上板：C 板 ⇄ 车端 ESP32 ⇄ 桥端 ⇄ RM-Link 两个方向都通（只读核对，没使能）
+
+### 状态
+- C 板经 4-pin 口接车端 ESP32，接着 24 V（BMI088 恒温 40.0 ℃、加热占空比 0.06，标定 5000/5000，valid 1，上电约 8 min）。RM-Link 开着，一直是无力、没使能（mode 0、flags 0）。
+- 板上跑的就是 build/Debug 的 ELF：OpenOCD 把 Flash 76276 B 整段读回来和 ELF 对过，一致（源码和 a903c25 一样，多了 robot.c 一行注释）。
+
+### 查了什么、结果
+- 外设配置（不停核读寄存器）：USART1 BRR 0x5B（923077 bps），UE / TE / RE 1，CR3 DMAR 1、EIE 0，CR1 RXNEIE / IDLEIE / PEIE 0；DMA2 Stream2 EN 1、CIRC 1、CHSEL 4，TC / HT / TE / DME / FE 中断全关，PAR = USART1->DR，M0AR = `pc_link_rx_buffer`；PA9、PB7 都是 AF7，PB7 空闲是高电平；`pc_link_uart` = `&huart1`。和 a903c25 的设计一样：接收一个中断都没有。
+- 收：8.5 s 里 DMA 收了约 2.3~2.4 KB/s，`pc_link_last_position` 走过的字节数和 NDTR 算的逐段相等（解析器一个不落都读走了）；SR 的 PE / FE / NE / ORE 一次都没出现；急停锁存 0；控制帧最近一帧离现在最多 37 ms（51 Hz，偶尔晚一帧，离 100 ms 超时远）。
+- RM-Link 发的帧（拍接收缓冲、按 seq 去重，2 s）：心跳 5/s，0x0102 控制帧 51/s，还有 0x0101 RC_INPUT（12 B 原始键鼠，PROTOCOL.md 里有，合并命令表里暂不做）51/s，C 板不处理、丢掉。三种加起来的字节率和 DMA 实测对得上。RM-Link 的 seq 是所有帧共用一个计数。
+- 发：C 板每秒打包约 24.5 帧（CAR_STATUS 20 + 回心跳约 5），回的心跳 src 2、state 2（无力）；连读 200 次碰上发送 DMA 在搬 1 次、USART1 TC = 0 2 次，确实在往外发。
+- 回到电脑：RM-Link 无力时拿 CAR_STATUS 的云台角当目标，控制帧里的 yaw / pitch 目标和 C 板 IMU 的角差 0.01° 以内（6.60 / −2.82 对 6.59 / −2.82），说明 RM-Link 收到并解出了 C 板的 CAR_STATUS，整条链路两个方向都通。
+
+### 怎么查的（工具没放进工程）
+- %TEMP%\pclink_ndtr_test 里两个临时脚本：`link_check.py`（起 OpenOCD 只读、校验 Flash、读外设配置，后台 25 ms 一组采 NDTR、位置、tick、tx_seq、SR；电脑那头开桥端串口听、发心跳和不使能控制帧）、`link_peek.py`（读最新控制帧、拍接收缓冲统计帧、看发送缓冲最后一批）。不读 USART1->DR：调试器读 DR 会把字节从 DMA 手里抢走。
+- RM-Link 开着时桥端 COM21 被它占着，`link_check.py` 电脑那半边打不开，这次只靠 C 板这头加“目标角回显”判断。
+- CLion 烧完以后第一次起 OpenOCD 报 `CMSIS-DAP command mismatch`，再起一次就好（和以前一样）。
+
+### 还没做
+- 使能以后的控制：RM-Link 使能、FOLLOW 时云台按目标转、底盘跟随，没测。
+- 出错不停的那个插拔测试（上一节「上板怎么看」第二条）没做。
+- RM-Link 界面上的 RTT、在线显示没看（要在界面上看）。车端 ESP32 这次怎么供电的没记。
+
+## 2026-11-29 只接 C 板、没接电机时 RM-Link 显示“电机正常”、模式能切过去（查了原因，代码没改）
+
+- 现象：一个电机都没接，RM-Link 车辆状态一直是“电机正常”；选跟随等模式，状态里的模式跟着变成跟随、“已使能”，看起来切换成功。
+- 原因（RM-Link 的 app.js + robot_cmd.c）：
+  - RM-Link 只要选的不是无力（也没急停）就带 ENABLE；“电机正常 / 电机离线”只看 CAR_STATUS `err_code` 的 bit0（PROTOCOL.md：bit0 电机离线、bit1 欠压、bit2 过温、bit3 失控保护），模式显示 CAR_STATUS 的 `mode`。
+  - C 板 `err_code` 从来不填，一直 0，所以永远“电机正常”。`mode` / ENABLE 填的是 `active`（使能、模式 1~4、IMU 有效）时上位机要的模式，不看电机。
+- 实际执行（代码 + 板上读数：无力时两个 RS05、发射三个电机 feedback tick 都是 0，从没收到过反馈，`shoot_fault` 1）：选跟随后云台指令是 IMU，`Gimbal_UpdateMode` 看到电机不在线置 `gimbal_fault`，云台实际 RELAX，锁到上位机发一次 RELAX；发射自己的 `shoot_fault` 也让它 RELAX；底盘只从跟随降成不跟随，vx / vy 照样经 0x110 发给底盘板（接着底盘板的话 WASD 还能开）。所以云台、发射确实无力了，只是回报没反映；底盘不算“换回 RELAX”。
+- 顺带：PROTOCOL.md 里心跳的 state 是 0 正常 / 1 失控保护 / 2 急停，pc_link 用 2 表示所有无力；RM-Link 收到心跳只算 RTT、不看 state，现在没影响。
+- 同日定了整车无力，改法见下一节。
+
+## 2026-11-29 云台不在 IMU 时整车无力，CAR_STATUS 回实际模式和电机离线（ARM 0 警告、电脑上验过、上板正常）
+
+### 改了什么
+- `robot_cmd.c`：第 3 步云台的指令照旧按 active 给；新加第 4 步，`gimbal_fb->mode != GIMBAL_MODE_IMU`（电机掉线、IMU 失效时云台把自己锁在 RELAX）就把 active 清 0，后面底盘（5）、发射（6）、回帧（7）都用它，整车无力。原来“跟随、小陀螺降成不跟随”那段删了。云台指令不能跟着这条走，不然从无力永远进不了 IMU；刚使能的那个周期云台反馈还是 RELAX，底盘、发射晚一个周期动。
+- 回帧：CAR_STATUS 的 mode / ENABLE 是整车实际在执行的（无力时 mode 0、没 ENABLE），心跳 state 跟着。`err_code` bit0（`PC_LINK_ERR_MOTOR_OFFLINE`，pc_link.h 新加）= 云台两个 RS05、发射三个电机有一个不在线，RM-Link 显示“电机离线”；底盘的电机在底盘板上，0x110 只发不收，C 板不知道。
+- `RobotCmd_Update` 多一个参数 `const ShootFeedback_t *shoot_fb`；robot.c 先 `Shoot_GetFeedback` 再传进去，原来的 `feedback` 改名 `gimbal_fb`。
+- `GimbalFeedback_t`、`ShootFeedback_t` 各加 `online`：gimbal.c 把 `Gimbal_Update` 里本来就判的在线存成 `gimbal_online`（Init 清 0），shoot.c 把 `Shoot_UpdateMode` 里的局部 `online` 改成文件内静态 `shoot_online`，GetFeedback 带出去。
+
+### 验证
+- ARM Debug 0 警告，FLASH 76276 → 76392 B，RAM 12128 B 不变；robot_cmd.c、robot.c、gimbal.c、shoot.c、pc_link.c、pc_link_dma.c 加 `-Wextra -Wconversion` 0 警告（塞故意窄化的头文件能报出来）。
+- HostTest_RS05（编的是真 gimbal.c）16 个场景 15 过 1 跳过，和改之前一样。
+- 电脑上 robot_cmd.c + pc_link.c 的测试（%TEMP%\robotcmd_gate_test，假 main.h 用 HostTest 的再补 UART 句柄；控制帧经真解析器喂进去，回帧拆开对），73 项全过：没接电机时跟随 + 摩擦轮 + 开火 → 云台指令 IMU、底盘和发射 RELAX、状态 mode 0 没 ENABLE、err 1、心跳 state 2；电机都在时刚使能的第一个周期整车不动、下个周期跟随；小陀螺、独立、精准 + 开火的映射；闭环中云台掉线（跟随、小陀螺、独立）整车无力；电机回来但云台还锁着仍无力、err 清 0；只有发射掉线时车照常跟随、err 1；IMU 无效时云台指令也是 RELAX；AUTO、没 ENABLE、急停锁存和解除、150 ms 超时。把第 4 步那段删掉再跑，20 项失败。
+- 同日在 CLion 烧了，只接 C 板上板看过，正常（有电机时的跟随还没测）。
+
+### 要知道的
+- 电机恢复以后云台还锁着（`gimbal_fault`），RM-Link 显示无力，要按一次 V（无力）再选模式。
+- 主机仿真（HostTest、HostTest_RS05、CarSim）的指令源还是 test_cmd，那边云台锁住时底盘照旧降成不跟随，和 robot_cmd 不一样了。
+- CAR_STATUS 的云台角转成 0.01° 时是截断不是四舍五入（`RobotCmd_ToCentiDeg`），最多差 0.01°：前面 RM-Link 回显 6.59、IMU 6.60 就是这个。不改。

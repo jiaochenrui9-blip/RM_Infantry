@@ -15,6 +15,7 @@ static DJI_Motor_t shoot_feeder;
 static ShootCmd_t shoot_cmd;
 static ShootMode_e shoot_mode;
 static uint8_t shoot_fault;    /* 电机掉线或故障 → 锁在 RELAX，指令给一次 RELAX 才解除 */
+static uint8_t shoot_online;   /* 这一周期三个电机都在线 */
 static uint32_t friction_last_not_ready_tick;    /* 摩擦轮不就绪的最后一次 tick，计时用 */
 /* 卡弹状态机只在本文件用，不放 shoot.h */
 typedef enum
@@ -116,14 +117,14 @@ static uint8_t Shoot_FrictionReady(uint32_t now_tick)
 /*更新模式，如果cmd变化则模式变化*/
 static void Shoot_UpdateMode(uint32_t now_tick)
 {
-    uint8_t online = 1;
     ShootMode_e mode = shoot_cmd.mode;
 
+    shoot_online = 1;
     if ((DJI_Motor_IsOnline(&shoot_friction_1, now_tick, SHOOT_OFFLINE_TIMEOUT_MS) == 0U) ||
         (DJI_Motor_IsOnline(&shoot_friction_2,now_tick, SHOOT_OFFLINE_TIMEOUT_MS) == 0U) ||
         (DJI_Motor_IsOnline(&shoot_feeder, now_tick, SHOOT_OFFLINE_TIMEOUT_MS) == 0U))
     {
-        online = 0;
+        shoot_online = 0;
     }
     /*如果当前模式为无力模式则清除故障标志；卡弹次数也要一起清，不然下面马上又锁上*/
     if (mode == SHOOT_MODE_RELAX)
@@ -132,7 +133,7 @@ static void Shoot_UpdateMode(uint32_t now_tick)
         feeder_jam_count = 0;
     }
     /*如果电机掉线或者堵转次数过多就锁住，进入无力模式*/
-    if (online == 0 || feeder_jam_count >= SHOOT_JAM_MAX_COUNT)
+    if (shoot_online == 0 || feeder_jam_count >= SHOOT_JAM_MAX_COUNT)
     {
         shoot_fault = 1;
     }
@@ -278,5 +279,6 @@ void Shoot_GetFeedback(ShootFeedback_t *feedback)
     if (feedback != NULL)
     {
         feedback->mode = shoot_mode;
+        feedback->online = shoot_online;
     }
 }

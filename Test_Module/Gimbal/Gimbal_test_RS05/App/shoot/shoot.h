@@ -23,6 +23,7 @@ typedef struct
 typedef struct
 {
     ShootMode_e mode;        /* 实际模式，见上面 ShootMode_e 的说明 */
+    uint8_t online;          /* 两个摩擦轮、拨弹电机都在线 */
 } ShootFeedback_t;
 
 /* 注册并初始化三台电机（都在 DISABLE），必须在这路 manager Start 之前调用一次。 */

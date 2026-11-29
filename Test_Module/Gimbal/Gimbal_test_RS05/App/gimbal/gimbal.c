@@ -37,6 +37,7 @@ static GimbalCmd_t gimbal_cmd;
 static InsFeedback_t gimbal_imu;    /* Gimbal_SetImu 拷进来的 IMU 数据；初值全 0，即 valid = 0 */
 static GimbalMode_e gimbal_mode;
 static uint8_t gimbal_fault;        /* 闭环时电机掉线或 IMU 失效 → 锁在 RELAX，指令给一次 RELAX 才解除 */
+static uint8_t gimbal_online;       /* 这一周期 yaw、pitch 两个电机都在线 */
 
 static HAL_StatusTypeDef Gimbal_AxisInit(GimbalAxis_t *axis, RS05_Manager_t *bus,
                                          uint8_t can_id, int8_t direction, float zero_rad,
@@ -222,6 +223,7 @@ HAL_StatusTypeDef Gimbal_Init(RS05_Manager_t *yaw_bus, RS05_Manager_t *pitch_bus
     gimbal_cmd.mode = GIMBAL_MODE_RELAX;
     gimbal_mode = GIMBAL_MODE_RELAX;
     gimbal_fault = 0U;
+    gimbal_online = 0U;
     return HAL_OK;
 }
 
@@ -258,8 +260,9 @@ void Gimbal_Update(uint32_t now_tick)
     Gimbal_AxisRead(&gimbal_pitch);
     /* 在线：100 ms 内回过反馈，并且没有故障位（欠压、过温、堵转过载等，见 rs05.h）。
        yaw、pitch 都在线才算：一个掉线整个云台无力 */
-    Gimbal_UpdateMode((RS05_IsOnline(&gimbal_yaw.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U) &&
-                      (RS05_IsOnline(&gimbal_pitch.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U));
+    gimbal_online = ((RS05_IsOnline(&gimbal_yaw.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U) &&
+                     (RS05_IsOnline(&gimbal_pitch.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U)) ? 1U : 0U;
+    Gimbal_UpdateMode(gimbal_online);
 
     /* 两个闭环模式只是反馈不同：编码器模式用编码器角和电机转速，IMU 模式用 IMU 的对地角和角速度 */
     if (gimbal_mode == GIMBAL_MODE_ENCODER)
@@ -301,6 +304,7 @@ void Gimbal_GetFeedback(GimbalFeedback_t *feedback)
     }
 
     feedback->mode = gimbal_mode;
+    feedback->online = gimbal_online;
     feedback->yaw_rel_deg = gimbal_yaw.angle_deg;
     feedback->pitch_rel_deg = gimbal_pitch.angle_deg;
     feedback->yaw_imu_deg = gimbal_imu.yaw_deg;

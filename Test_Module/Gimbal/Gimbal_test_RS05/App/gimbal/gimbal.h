@@ -28,6 +28,7 @@ typedef struct
 typedef struct
 {
     GimbalMode_e mode;          /* 实际模式，可能和指令不同 */
+    uint8_t online;             /* yaw、pitch 两个电机都在线，任何模式下都有 */
     float yaw_rel_deg;          /* 编码器角（相对底盘），任何模式下都有，底盘跟随用它 */
     float pitch_rel_deg;
     float yaw_imu_deg;          /* IMU 角（相对地面），指令源切到 IMU 模式时用它同步目标 */

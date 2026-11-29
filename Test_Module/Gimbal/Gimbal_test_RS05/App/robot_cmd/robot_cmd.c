@@ -16,7 +16,8 @@ static int16_t RobotCmd_ToCentiDeg(float deg)
 
 /* 给上位机回帧：心跳回显、急停应答、20 Hz 的状态，拼在一起一次发出。
    mode 是本板这个周期在执行的上位机模式（PC_LINK_MODE_*），无力时是 RELAX */
-static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimbal_fb, uint8_t mode)
+static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimbal_fb,
+                                 const ShootFeedback_t *shoot_fb, uint8_t mode)
 {
     uint8_t buf[64];
     uint16_t len = 0U;
@@ -37,7 +38,9 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
     }
 
     /* RM-Link 无力时拿 gimbal_yaw、gimbal_pitch 同步目标，回中用 heading；mode、flags 的 ENABLE / ESTOP
-       显示成模式和“已使能 / 急停锁存”。电池、速度、温度本板还没有，填 0（电池显示 0.0 V）。按 tick 差判，理由同 0x110 */
+       显示成模式和“已使能 / 急停锁存”，err_code 的 bit0 显示成“电机离线 / 电机正常”。
+       bit0 只看本板的 5 个电机：底盘的电机在底盘板上，0x110 只发不收，这里不知道。
+       电池、速度、温度本板还没有，填 0（电池显示 0.0 V）。按 tick 差判，理由同 0x110 */
     if ((now_tick - robot_cmd_status_tick) >= ROBOT_CMD_STATUS_PERIOD_MS)
     {
         PcLink_CarStatus_t status;
@@ -49,6 +52,7 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
         status.heading = RobotCmd_ToCentiDeg(gimbal_fb->yaw_imu_deg - gimbal_fb->yaw_rel_deg);
         status.gimbal_yaw = RobotCmd_ToCentiDeg(gimbal_fb->yaw_imu_deg);
         status.gimbal_pitch = RobotCmd_ToCentiDeg(gimbal_fb->pitch_imu_deg);
+        status.err_code = ((gimbal_fb->online == 0U) || (shoot_fb->online == 0U)) ? PC_LINK_ERR_MOTOR_OFFLINE : 0U;
         len = (uint16_t)(len + PcLink_Pack(&buf[len], (uint16_t)(sizeof(buf) - len), PC_LINK_CMD_CAR_STATUS, &status, sizeof(status)));
         robot_cmd_status_tick = now_tick;
     }
@@ -61,6 +65,7 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
 }
 
 void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFeedback_t *gimbal_fb,
+                     const ShootFeedback_t *shoot_fb,
                      GimbalCmd_t *gimbal_cmd, ChassisCmd_t *chassis_cmd, ShootCmd_t *shoot_cmd)
 {
     PcLink_RobotCmd_t rc;
@@ -84,7 +89,15 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     gimbal_cmd->yaw_deg = (float)rc.yaw * 0.01f;
     gimbal_cmd->pitch_deg = (float)rc.pitch * 0.01f;
 
-    /* 4. 底盘：PRECISE 当跟随（限速这版没做）；INDEPENDENT 底盘不转，上位机的 wz 不用 */
+    /* 4. 云台实际不在 IMU 模式时，底盘、发射也无力：电机掉线时云台把自己锁在 RELAX，
+          底盘跟随、小陀螺要云台对地稳住，发射要云台瞄着。看 feedback 不看指令，所以上面云台的指令不跟着这条走，
+          不然从无力永远进不了 IMU；刚使能的那个周期 feedback 还是 RELAX，底盘、发射晚一个周期动 */
+    if (gimbal_fb->mode != GIMBAL_MODE_IMU)
+    {
+        active = 0U;
+    }
+
+    /* 5. 底盘：PRECISE 当跟随（限速这版没做）；INDEPENDENT 底盘不转，上位机的 wz 不用 */
     chassis_cmd->mode = CHASSIS_MODE_RELAX;
     if (active != 0U)
     {
@@ -101,18 +114,11 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
             break;
         }
     }
-    /* 跟随、小陀螺要云台实际在 IMU 模式（对地稳住），不然底盘会一直转、平移方向跟着转。
-       看 feedback 不看指令：电机掉线时云台被锁在 RELAX，这时指令还是 IMU */
-    if ((gimbal_fb->mode != GIMBAL_MODE_IMU) &&
-        ((chassis_cmd->mode == CHASSIS_MODE_FOLLOW) || (chassis_cmd->mode == CHASSIS_MODE_SPIN)))
-    {
-        chassis_cmd->mode = CHASSIS_MODE_NO_FOLLOW;
-    }
     chassis_cmd->vx_mps = (active != 0U) ? ((float)rc.vx * 0.001f) : 0.0f;
     chassis_cmd->vy_mps = (active != 0U) ? ((float)rc.vy * 0.001f) : 0.0f;
     chassis_cmd->gimbal_yaw_rel_deg = gimbal_fb->yaw_rel_deg;
 
-    /* 5. 发射：开摩擦轮 SPINUP，再按开火 FEED（摩擦轮没就绪时发射模块自己不拨）。单发这版当连发 */
+    /* 6. 发射：开摩擦轮 SPINUP，再按开火 FEED（摩擦轮没就绪时发射模块自己不拨）。单发这版当连发 */
     shoot_cmd->mode = SHOOT_MODE_RELAX;
     if ((active != 0U) && ((rc.flags & PC_LINK_FLAG_FRICTION) != 0U))
     {
@@ -121,6 +127,6 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     shoot_cmd->friction_rpm = ROBOT_CMD_FRICTION_RPM;
     shoot_cmd->feeder_rpm = ROBOT_CMD_FEEDER_RPM;
 
-    /* 6. 回帧 */
-    RobotCmd_SendReplies(now_tick, gimbal_fb, (active != 0U) ? rc.mode : (uint8_t)PC_LINK_MODE_RELAX);
+    /* 7. 回帧：模式回整车实际在执行的，云台没进 IMU 时是无力 */
+    RobotCmd_SendReplies(now_tick, gimbal_fb, shoot_fb, (active != 0U) ? rc.mode : (uint8_t)PC_LINK_MODE_RELAX);
 }

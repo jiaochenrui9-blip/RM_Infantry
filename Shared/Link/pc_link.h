@@ -49,6 +49,9 @@
                                             /* bit3 AIM（自瞄）这版不用 */
 #define PC_LINK_FLAG_ESTOP      (1U << 4)
 
+/* CAR_STATUS 的 err_code（bit1 欠压、bit2 过温、bit3 失控保护本板不填） */
+#define PC_LINK_ERR_MOTOR_OFFLINE   (1U << 0)
+
 /* 下面几个是帧里 data 段的布局，和两个上位机逐字节一致。按 1 字节对齐、直接 memcpy，靠的是 STM32 和 PC 都是小端 */
 
 typedef struct __attribute__((packed))
