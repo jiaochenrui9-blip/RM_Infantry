@@ -4,21 +4,17 @@
 #include "main.h"
 
 /*
- * pc_link 的串口部分：DMA 循环接收 + 空闲中断，DMA 发送。
- *   中断里只记“DMA 写到了缓冲区的哪个位置”，主循环里 PcLink_DMA_Process 把新来的字节一个个交给 PcLink_RxByte。
- * .ioc 里要开：USART 中断、RX DMA（循环模式）、TX DMA（普通模式）。
+ * pc_link 的串口部分：DMA 循环接收，DMA 发送。
+ *   接收不用中断：DMA 一直往环形缓冲里写，主循环里 PcLink_DMA_Process 读 DMA 的 NDTR 寄存器算出它写到了哪，
+ *   把上次以来新到的字节一个个交给 PcLink_RxByte。
+ * .ioc 里要开：RX DMA（循环模式）、TX DMA（普通模式）、USART 中断（DMA 发完以后靠串口的发送完成中断把 HAL 的发送状态放回 READY）。
  */
 
-/* 外设初始化以后调一次：记下用哪个串口，接收在第一次 PcLink_DMA_Process 时开始。只有 huart 为 NULL 返回 HAL_ERROR */
+/* 外设初始化以后调一次：开始接收。huart 为 NULL 返回 HAL_ERROR，接收 DMA 不空闲返回 HAL_BUSY */
 HAL_StatusTypeDef PcLink_DMA_Start(UART_HandleTypeDef *huart);
 
-/* 在 HAL_UARTEx_RxEventCallback 里调（中断）：记下 DMA 写到的位置 */
-void PcLink_DMA_UpdateSize(UART_HandleTypeDef *huart, uint16_t size);
-
-/* 在 HAL_UART_ErrorCallback 里调（中断）：串口出错时 HAL 已经停了接收，记一下，主循环里重开 */
-void PcLink_DMA_HandleError(UART_HandleTypeDef *huart);
-
-/* 主循环每周期调：接收没在跑（刚 Start、出过错、上次没开成）就开；有新字节就交给 PcLink_RxByte */
+/* 主循环每周期调：把新到的字节交给 PcLink_RxByte。两次之间新到的字节要少于缓冲长度 256 B
+   （921600 bps 下约 2.8 ms），到了 256 B 就分不清 DMA 转了几圈，会丢数据 */
 void PcLink_DMA_Process(void);
 
 /* 发一段数据（会先拷一份）。上一次还没发完返回 HAL_BUSY，这一段丢掉 */

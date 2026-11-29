@@ -76,7 +76,8 @@ void Robot_Init(void)
         Error_Handler();
     }
 
-    /* 上位机经 ESP32 来的指令：USART1（丝印 UART2，PA9 TX / PB7 RX）接车端 ESP32 的 Serial2，921600 */
+    /* 上位机经 ESP32 来的指令：USART1（丝印 UART2，PA9 TX / PB7 RX）接车端 ESP32 的 Serial2，921600。
+       接收是 DMA 循环写、主循环读 NDTR，不用串口回调 */
     if (PcLink_DMA_Start(&huart1) != HAL_OK)
     {
         Error_Handler();
@@ -158,18 +159,6 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     {
         DJI_MotorManager_ProcessRxFrame(&robot_can2, &header, data);
     }
-}
-
-/* HAL 的串口回调：USART1 是上位机那路。空闲（一段数据收完）或 DMA 转满一圈时记下写到的位置，主循环里再拆帧 */
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
-{
-    PcLink_DMA_UpdateSize(huart, Size);
-}
-
-/* 串口出错（噪声、帧错误、溢出）时 HAL 会停掉接收，主循环里重开 */
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
-{
-    PcLink_DMA_HandleError(huart);
 }
 
 /* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（读完加速度计接着读陀螺仪，读完才置 ready），不转就永远没有样本。 */

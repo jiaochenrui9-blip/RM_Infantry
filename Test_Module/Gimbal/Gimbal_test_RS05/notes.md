@@ -1291,3 +1291,33 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - 第 4、5 条没改（见上一节）。
 - 电机掉线、云台被锁在 RELAX 时，发射还是只看 FRICTION / FIRE，能开摩擦轮、拨弹；要的话在发射那步加“云台实际在 IMU”。
 - ELRS 工程的 `ELRS_DMA.c`（C:\Clion\ELRS、C:\Clion\Embedded-Study、Chassis_BareMetal、Chassis_FreeRTOS、Fruit-picking robot 五份 md5 相同）重开时也是开成功以后才清 `elrs_restart_pending`，有同一个小窗口，没改。
+
+## 2026-11-29 串口接收改成读 NDTR，不用空闲中断（ARM 0 警告、电脑上验过；没烧、没上板）
+
+### 改了什么
+- `Shared/Link/pc_link_dma.c/.h`：接收不用 `HAL_UARTEx_ReceiveToIdle_DMA` 了。`PcLink_DMA_Start` 里调 `HAL_DMA_Start`（流上 TC / HT / TE / DME / FE 一个中断都不开），读一次 SR、DR（`__HAL_UART_CLEAR_OREFLAG`，`HAL_UART_Receive_DMA` 置 DMAR 之前也这样做，清掉上电后 ESP32 早就发来的旧字节和 ORE），再置 `USART_CR3_DMAR`。`PcLink_DMA_Process` 每周期读 DMA 的 NDTR（这一圈还剩几个字节没写，循环模式写满一圈自动装回 256），`256 − NDTR` 就是 DMA 下一个要写的位置，和上次处理到的位置比，分一段或两段交给 `PcLink_RxByte`。
+- 删了 `PcLink_DMA_UpdateSize`、`PcLink_DMA_HandleError`、两个 volatile（中断里记的 DMA 位置、重开标志）和重开那一段。Start 现在当场开始接收，失败（huart 为 NULL；接收 DMA 不空闲，HAL_BUSY）返回非 HAL_OK，robot.c 照旧进 `Error_Handler`。发送没动（`HAL_UART_Transmit_DMA`，忙不忙看 gState）。
+- robot.c 删了 `HAL_UARTEx_RxEventCallback`、`HAL_UART_ErrorCallback`，两个都回到 HAL 的弱函数。
+- .ioc 没改：DMA2_Stream2 的 NVIC 还开着（`NVIC.ForceEnableDMAVector=true` 强制开的），但流上没开中断源，不会进；USART1 中断要留着，DMA 发完以后 HAL 打开串口的 TC 中断，靠它把 gState 放回 READY。
+
+### 为什么能这样
+- 拆帧是逐字节的状态机，用不着空闲中断给的“一段数据收完了”；主循环本来就 1 kHz 跑，每周期把新到的字节喂完就行，而且不用等线上空闲，字节被 DMA 写进去，下个周期就能拆。
+- 不用重开：HAL 1.8.5 的 `HAL_UART_IRQHandler` 只有 EIE、RXNEIE 或 PEIE 开着时才进出错那段，那段对 DMA 接收一律当阻塞错误（清 DMAR、abort DMA）。现在三个都不开，串口出错 HAL 不碰接收。按 RM0090，FE、NE 和 RXNE 一起置位，这个字节照样被 DMA 搬走（坏了交给 CRC）；ORE 丢的是 DR 还没被读走那段时间到的字节，DMA 读走 DR 以后接着收。发送 DMA 出错走 `UART_DMAError`，它只在 RxState 是 BUSY_RX 时才动接收，现在接收不经过 HAL 的状态（一直是 READY），也不碰。11-28 复核第 3 条那两个小毛病（Start 失败卡死、清标志的窗口）跟着没了。
+- 纯靠主循环读 USART 的 DR 不行：DR 只有 1 个字节，921600 bps 每 1 ms 来约 92 B。
+
+### 验证
+- ARM Debug 全量编译 0 警告，FLASH 77588 → 76276 B，RAM 12128 B 没变；`HAL_UARTEx_ReceiveToIdle_DMA`、`HAL_UART_AbortReceive` 不再链接，两个串口回调是 HAL 的弱函数（nm 里是 W）。pc_link_dma.c、pc_link.c、robot.c、robot_cmd.c 用工程的编译命令加 `-Wextra -Wconversion -fsyntax-only`，0 警告（塞故意窄化的头文件能报出来）。
+- 电脑上（%TEMP%\pclink_ndtr_test，没放进工程；假 HAL 模拟 NDTR 递减、到 0 装回 256，置了 DMAR 才搬字节）：
+  - test_bytes（假 `PcLink_RxByte` 逐字节对）：Start 前 Process 不动、Send 返回错误；Start(NULL) 返回错误；Start 后 DMA 源是 DR、目的是接收缓冲、长度 256，DMAR 置位，SR / DR 在置 DMAR 之前读了一次；再 Start 返回 BUSY；正好写到缓冲末尾、跨末尾；每周期随机 0~92 B 跑 20 万个周期、每周期 200~255 B 跑 2000 个周期，共约 966 万字节逐字节一致；NDTR 正好读到 0（装回前那一刻）时位置是 256，不越界、不丢不重；Send 拷一份、忙时不改发送缓冲、长度 0 / 65 返回错误。
+  - test_frames（接真 pc_link.c）：心跳；拆成两半的控制帧；从 232~255 每个位置开始、跨缓冲末尾的控制帧；帧里翻一位只丢这一帧；50 Hz 控制帧 + 10 Hz 心跳夹噪声、每 ms 随机送 0~92 B 跑 60 s，3000/3000、600/600。
+  - 把代码故意改坏（回绕少读第二段、NDTR 直接当位置、不读 SR/DR、不置 DMAR），每种都有测试挂。
+- 没做：烧录、上板。
+
+### 要知道的
+- 两次 Process 之间新到的字节要少于 256 B（921600 bps 连着发约 2.8 ms）。正好 256 B 时 NDTR 和上次一样，看起来什么都没来；超过时只读到最后那一截。空闲中断那版也有同样的要求，主循环 1 kHz 跑没问题。断点停核时 DMA 照样在收，放开以后读到的那一段可能被盖过、是乱的，CRC 丢掉，下一帧就正常。
+- 11-28 复核第 4 条里“串口出错重开时丢字节”的情况没了，截断帧现在只会出在 DMA 追上读的位置时（上一条）。
+- 发送还是 HAL 的 DMA 发送，USART1 中断、DMA2_Stream7 中断都要开着。
+
+### 上板怎么看（还没做）
+- RM-Link 开着发，调试器里看 `pc_link_robot_tick`（pc_link.c）一直跟着 HAL tick 走、`pc_link_last_position`（pc_link_dma.c）在 0~255 里转，RM-Link 上能看到 C 板的心跳和 CAR_STATUS。
+- 出错不停：RM-Link 在发的时候把 C 板 UART2 的插头拔下来再插回去（断开时 PB7 悬空、断在一帧中间，会出帧错误、噪声），插回以后 `pc_link_robot_tick` 接着更新、云台恢复有力。原来那版这种情况靠主循环重开。

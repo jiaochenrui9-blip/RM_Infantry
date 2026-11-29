@@ -11,52 +11,36 @@
 
 static UART_HandleTypeDef *pc_link_uart;
 static uint8_t pc_link_rx_buffer[PC_LINK_DMA_RX_LEN];
-static uint16_t pc_link_last_position;              /* 主循环上次处理到的位置 */
-static volatile uint16_t pc_link_dma_position;      /* 中断里记的：DMA 写到的位置 */
-static volatile uint8_t pc_link_restart_pending;    /* 接收没在跑、要（重新）开：Start 置、串口出错时中断里置 */
+static uint16_t pc_link_last_position;      /* 上次处理到的位置 */
 static uint8_t pc_link_tx_buffer[PC_LINK_DMA_TX_LEN];
-
-static HAL_StatusTypeDef PcLink_DMA_StartReceive(void)
-{
-    HAL_StatusTypeDef status = HAL_UARTEx_ReceiveToIdle_DMA(pc_link_uart, pc_link_rx_buffer, PC_LINK_DMA_RX_LEN);
-
-    if (status == HAL_OK)
-    {
-        /* 半满中断不要：只在空闲（一段数据收完）和全满（转了一圈）时更新位置 */
-        __HAL_DMA_DISABLE_IT(pc_link_uart->hdmarx, DMA_IT_HT);
-    }
-    return status;
-}
 
 HAL_StatusTypeDef PcLink_DMA_Start(UART_HandleTypeDef *huart)
 {
+    HAL_StatusTypeDef status;
+
     if (huart == NULL)
     {
         return HAL_ERROR;
     }
+
+    /* 只开 DMA，不用 HAL_UART_Receive_DMA：它会打开 DMA 的半满、全满中断和串口的错误中断 EIE，
+       有 EIE 时串口一出错（噪声、帧错误、溢出）HAL 就在中断里停掉接收。这里一个中断都不开，
+       串口出错时 DMA 照样往下收，坏字节由 PcLink_RxByte 的 CRC 丢掉，接收不会停，也就不用重开 */
+    status = HAL_DMA_Start(huart->hdmarx, (uint32_t)&huart->Instance->DR,
+                           (uint32_t)pc_link_rx_buffer, PC_LINK_DMA_RX_LEN);
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+
+    /* 和 HAL_UART_Receive_DMA 一样，开 DMA 请求之前读一次 SR、DR：ESP32 可能早就在发了，
+       DR 里留着旧字节、ORE 也置着，先清掉 */
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    /* 串口每收到一个字节（RXNE）就请求 DMA 把它从 DR 搬进缓冲 */
+    SET_BIT(huart->Instance->CR3, USART_CR3_DMAR);
+
     pc_link_uart = huart;
-    /* 真正开始接收放到主循环第一次 PcLink_DMA_Process，和出错重开走同一段：开的那一下正好碰上串口错误
-       （ESP32 正在发）时 HAL 会停掉接收、返回错误，那一段下个周期会再开，所以这里不会失败 */
-    pc_link_restart_pending = 1U;
     return HAL_OK;
-}
-
-void PcLink_DMA_UpdateSize(UART_HandleTypeDef *huart, uint16_t size)
-{
-    if ((huart != pc_link_uart) || (size > PC_LINK_DMA_RX_LEN))
-    {
-        return;
-    }
-    /* 全满时 size 是 256，就是转回了 0 号位置 */
-    pc_link_dma_position = (size == PC_LINK_DMA_RX_LEN) ? 0U : size;
-}
-
-void PcLink_DMA_HandleError(UART_HandleTypeDef *huart)
-{
-    if (huart == pc_link_uart)
-    {
-        pc_link_restart_pending = 1U;
-    }
 }
 
 void PcLink_DMA_Process(void)
@@ -68,23 +52,8 @@ void PcLink_DMA_Process(void)
         return;
     }
 
-    if (pc_link_restart_pending != 0U)
-    {
-        /* 先清标志再开：开了以后马上又出错的话，中断里置的 1 不会被这里覆盖掉。
-           Abort 在还没开过接收时什么都不做；发送 DMA 出错时 HAL 只改了接收状态、没停接收 DMA，要靠它停 */
-        pc_link_restart_pending = 0U;
-        (void)HAL_UART_AbortReceive(pc_link_uart);
-        pc_link_last_position = 0U;
-        pc_link_dma_position = 0U;
-        if (PcLink_DMA_StartReceive() != HAL_OK)
-        {
-            pc_link_restart_pending = 1U;
-        }
-        return;
-    }
-
-    /* 16 位变量读一次就是完整的值，只有这一个量从中断来，不用关中断 */
-    position = pc_link_dma_position;
+    /* NDTR：这一圈还剩几个字节没写，从 256 往下数，写满一圈自动装回 256。256 减它就是 DMA 下一个要写的位置 */
+    position = (uint16_t)(PC_LINK_DMA_RX_LEN - __HAL_DMA_GET_COUNTER(pc_link_uart->hdmarx));
 
     /* 从上次处理到的位置读到 DMA 写到的位置；DMA 转回了开头就分两段读 */
     if (position > pc_link_last_position)
