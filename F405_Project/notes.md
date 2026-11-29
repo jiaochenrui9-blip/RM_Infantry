@@ -2,7 +2,7 @@
 
 > 和 `Test_Module/Chassis/Chassis_test`（C 板版）并列：CubeMX 这一层（.ioc、Core、启动文件、链接脚本）按这块板改，App 用 Chassis_test 的底盘代码。**2026-11-11 起跑的是底盘程序**：底盘模块三个文件和 Chassis_test 一样，`robot.c` 按整车接线把两路 CAN 对调了（电机 CAN1、板间 CAN2），见「现在跑的：底盘程序」。中间（11-09~11-11）跑过 M2006、四个 M3508 的上板测试。
 > 底盘本身的进度、接口、上板步骤、容易错的地方都以 `Chassis_test/notes.md` 为准，这里只记这块板的硬件和与 C 板版不一样的地方。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
+> 最后更新：2026-11-29 提交了 2026-11-24 改的 CAN1 位时序（还是 1 Mbps，采样点约 71% → 81%），见最后一节。2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
 
 ## 当前状态
 
@@ -123,8 +123,8 @@
 
 | 文件 | 区别 |
 |---|---|
-| `F405_Project.ioc` | 芯片 STM32F405RGTx（LQFP64）。<br>HSE 8 MHz、PLLM 4（C 板 12 MHz、PLLM 6）；其余时钟一样：SYSCLK 168 MHz、APB1 42 MHz、APB2 84 MHz、PLLQ 4。<br>CAN 配置：分频 3 / BS1 9 / BS2 4 = 1 Mbps，开自动离线恢复，RX0 中断优先级 0，这些一样；**两路都开了自动重发**（2026-11-11，Chassis_test 没开）。<br>CAN1 引脚 PB8 RX / PB9 TX（C 板 PD0/PD1），CAN2 引脚 PB12 RX / PB13 TX（C 板 PB5/PB6）。<br>多了 PC1 `CAN1_STB`、PC2 `CAN2_STB` 两个推挽输出，初始低电平，见「上板前要知道的」第 1 条 |
-| 生成的代码 | `can.c` 差引脚和 `AutoRetransmission`。<br>`gpio.c` 多了 STB 两个引脚，`main.h` 多了它们的宏。<br>`main.c` 只差 `PLLM = 4`。<br>`stm32f4xx_hal_conf.h` 的 `HSE_VALUE` 是 8000000。<br>启动文件、链接脚本、`STM32F405xx` 宏、`stm32f405xx.h` 换成 F405 的 |
+| `F405_Project.ioc` | 芯片 STM32F405RGTx（LQFP64）。<br>HSE 8 MHz、PLLM 4（C 板 12 MHz、PLLM 6）；其余时钟一样：SYSCLK 168 MHz、APB1 42 MHz、APB2 84 MHz、PLLQ 4。<br>CAN 配置：分频 3 / BS1 9 / BS2 4 = 1 Mbps，开自动离线恢复，RX0 中断优先级 0，这些一样；**两路都开了自动重发**（2026-11-11，Chassis_test 没开）；**CAN1 的位时序 2026-11-24 改成分频 2 / BS1 16 / BS2 4 / SJW 4**（还是 1 Mbps，采样点约 81%，见最后一节），CAN2 没变。<br>CAN1 引脚 PB8 RX / PB9 TX（C 板 PD0/PD1），CAN2 引脚 PB12 RX / PB13 TX（C 板 PB5/PB6）。<br>多了 PC1 `CAN1_STB`、PC2 `CAN2_STB` 两个推挽输出，初始低电平，见「上板前要知道的」第 1 条 |
+| 生成的代码 | `can.c` 差引脚、`AutoRetransmission` 和 CAN1 的位时序。<br>`gpio.c` 多了 STB 两个引脚，`main.h` 多了它们的宏。<br>`main.c` 只差 `PLLM = 4`。<br>`stm32f4xx_hal_conf.h` 的 `HSE_VALUE` 是 8000000。<br>启动文件、链接脚本、`STM32F405xx` 宏、`stm32f405xx.h` 换成 F405 的 |
 | `App/robot.c` | 两路 CAN 对调（2026-11-11，按整车接线）：`Infantry_Chassis_Init(&robot_can1)`（C 板版是 `robot_can2`）；`ChassisLink_Init(&hcan2)`（C 板版是 `hcan1`）；接收回调里 `ChassisLink_ProcessRxFrame` 在 CAN2 那一支（C 板版在 CAN1）。这三处的注释跟着改了 |
 | `CMakeLists.txt` | 工程名 `F405_Project`。工程在仓库根目录下一层，所以 `SHARED_DIR` 是 `../Shared`（Chassis_test 是 `../../../Shared`） |
 
@@ -360,5 +360,11 @@ MCU 引脚分配没变，只多了两处用法；其余是电源、插座。
 - 第一版板子也能跑这份程序：BMI088 的引脚两版一样，第一版 PB0 没接东西，加热就没有效果，ins 会等满 `INS_HEAT_TIMEOUT_MS`（120 s）才标定。
 - 生成：CubeMX 经 ssh 用命令行生成会停在 `UserAuth ... Internet connection configuration mode` 之后不动（原来那份 .ioc 也一样），改由用户在 B 上用 GUI 生成。第一次 Claude 手写的 .ioc 没把 `PLLQ` 列进 `RCC.IPParameters`，CubeMX 读进去就丢了，生成出来 PLLQ 还是 4（USB 时钟 84 MHz）；以 CubeMX 存回的 .ioc 为底补上 `RCC.PLLQ=7` 再生成，`main.c` 里 PLLQ = 7。以后手改 .ioc，新参数要同时加进该外设的 `IPParameters`。
 - 生成结果核对过：初始化顺序 GPIO → DMA → CAN1 → CAN2 → SPI1 → TIM3 → I2C3 → USB；SPI1 DMA2 Stream0/3、优先级 5；OTG_FS 优先级 6；`vbus_sensing_enable = DISABLE`；TIM3 预分频 3、周期 999、通道 3；`main.h` 有 `BMI088_ACC_CS`（PA4）、`BMI088_GYRO_CS`（PC3）；USER CODE 段（robot、USB）都在。
-- ARM Debug 清理编译 0 警告：FLASH 63768 B，RAM 11128 B（原来底盘程序 21064 B / 2952 B，多出来的是 USB 库、SPI / TIM / I2C 的 HAL 和姿态解算）。**没上板，没提交。**
+- ARM Debug 清理编译 0 警告：FLASH 63768 B，RAM 11128 B（原来底盘程序 21064 B / 2952 B，多出来的是 USB 库、SPI / TIM / I2C 的 HAL 和姿态解算）。**没上板。**（11-19 在 bc243f3 提交了）
 - 上板要看的：接 24 V 和 DAPLink，`ins_init_status` 是 0（BMI088 读到 ID）；`ins_bmi088_temp_pid.actual` 升到 40 ℃ 附近稳住（第二版板子才有加热）；`ins_calibrate_count` 到 5000 后 `ins_feedback.valid` 变 1，转车身 yaw 跟着变；插 USB 后电脑出现虚拟串口，VOFA+ 用 JustFloat 能看到 z 轴角速度。底盘照常跑（CAN1 电机、CAN2 收 0x110）。
+
+## 2026-11-24 CAN1 位时序（自己改的，11-29 提交）
+
+- `.ioc` 里改、CubeMX 生成 `can.c`：CAN1 分频 3 → 2、BS1 9 → 16 TQ、SJW 1 → 4 TQ，BS2 还是 4 TQ，还是 1 Mbps。CAN2 没动（分频 3 / BS1 9 / BS2 4 / SJW 1）。
+- 换算（APB1 42 MHz）：原来 42 / 3 = 14 MHz，一位 1 + 9 + 4 = 14 TQ，采样点 (1 + 9) / 14 ≈ 71.4%；现在 42 / 2 = 21 MHz（TQ 约 47.6 ns），一位 1 + 16 + 4 = 21 TQ，采样点 (1 + 16) / 21 ≈ 81.0%。
+- 11-29 提交前在 %TEMP% 全量编译 ARM Debug：0 警告，FLASH 63904 B、RAM 11128 B。改了以后有没有上过板没记。
