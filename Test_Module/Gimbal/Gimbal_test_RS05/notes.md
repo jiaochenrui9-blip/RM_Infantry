@@ -1379,3 +1379,10 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - 电机恢复以后云台还锁着（`gimbal_fault`），RM-Link 显示无力，要按一次 V（无力）再选模式。
 - 主机仿真（HostTest、HostTest_RS05、CarSim）的指令源还是 test_cmd，那边云台锁住时底盘照旧降成不跟随，和 robot_cmd 不一样了。
 - CAR_STATUS 的云台角转成 0.01° 时是截断不是四舍五入（`RobotCmd_ToCentiDeg`），最多差 0.01°：前面 RM-Link 回显 6.59、IMU 6.60 就是这个。不改。
+
+## 2026-12-04 底盘板改成自己收 yaw 的应答（这边固件没变）
+
+- F405_Project 的 CAN2 加了组 15，把 yaw RS05 回给这块板的应答也收进去，自己算云台相对角（1 ms 一帧），不再用 0x110 里的 `gimbal_yaw_rel`。0x110 格式没变，这边照旧每 10 ms 发、照旧填这个角（Chassis_test 那套还在用）。细节见 F405_Project/notes.md 最后一节。
+- 这边只改了 `gimbal_config.h` 开头的注释：yaw 的 CAN ID、方向、中值 F405 也 include 过去用。ARM 0 警告，`.bin` 和改前逐字节相同，不用重烧。
+- 以后改 `GIMBAL_YAW_CAN_ID`、`GIMBAL_YAW_DIRECTION`、`GIMBAL_YAW_ZERO_RAD` 里任何一个（重标中值、改电机 ID），F405 也要重编、重烧；只烧这边的话，底盘跟随会对不正、平移方向会偏。`Gimbal_AxisRead` 的算法改了（比如以后加 yaw 传动比）也一样：F405 的 robot.c 里有一行同样的式子。
+- 这边 RELAX 时每 1 ms 发停止帧，RS05 照样回应答，F405 照样有角度。这块板断电、复位或者被调试器停住时，RS05 收不到指令就不回话，F405 20 ms 后 RELAX（0x110 超时是 50 ms）。

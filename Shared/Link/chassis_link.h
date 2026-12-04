@@ -11,13 +11,15 @@
  *   DATA[1]     保留，发 0
  *   DATA[2..3]  vx，int16，mm/s
  *   DATA[4..5]  vy，int16，mm/s
- *   DATA[6..7]  gimbal_yaw_rel，int16，0.01°
+ *   DATA[6..7]  gimbal_yaw_rel，int16，0.01°（F405_Project 不用它，见下面 CHASSIS_LINK_PERIOD_MS 的说明）
  */
 #define CHASSIS_LINK_CMD_ID         0x110U
 
 /* 云台板每隔这么久发一帧（100 Hz）。这路上两个 RS05 每 1 ms 一问一答，4 个扩展帧（每帧 131~160 bit）已占 1 Mbps 的
    52%~64%；0x110 一帧 111~135 bit，1 kHz 时要再占 11%~13.5%，100 Hz 只占 1.1%~1.35%。
-   代价是底盘 10 ms 才拿到一次新的云台相对角，两帧之间这个角不变：底盘每转 100°/s，最多比实际落后约 1°。 */
+   代价是帧里的云台相对角 10 ms 才更新一次，两帧之间不变：底盘每转 100°/s，最多比实际落后约 1°。
+   F405_Project（RS05 那台车）不用帧里的这个角：yaw RS05 和它的 CAN2 在同一路上，它直接收 yaw 每 1 ms 一帧的反馈自己算，
+   不多占总线（见其 robot.c）。 */
 #define CHASSIS_LINK_PERIOD_MS      10U
 #define CHASSIS_LINK_TIMEOUT_MS     50U     /* 超过这么久没收到新帧就当 RELAX（100 Hz 时连丢 5 帧） */
 

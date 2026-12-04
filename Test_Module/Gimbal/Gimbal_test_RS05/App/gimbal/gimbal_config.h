@@ -2,7 +2,9 @@
 #define GIMBAL_CONFIG_H
 
 /*
- * 云台参数，只有 gimbal.c 用。正方向：yaw 俯视逆时针为正，pitch 抬头为正。
+ * 云台参数，gimbal.c 用。正方向：yaw 俯视逆时针为正，pitch 抬头为正。
+ * yaw 的 CAN ID、方向、中值底盘板也用：F405_Project 的 robot.c include 这个文件，直接收 yaw RS05 的反馈算云台相对角。
+ * 改了这三个，两块板都要重编、重烧，不然底盘跟随会对不正、平移方向会偏。
  * 标“待标定 / 待调”的值装好云台后实测，记到 notes.md 的标定记录里。
  */
 

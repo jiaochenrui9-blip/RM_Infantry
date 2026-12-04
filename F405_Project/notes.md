@@ -2,7 +2,7 @@
 
 > 和 `Test_Module/Chassis/Chassis_test`（C 板版）并列：CubeMX 这一层（.ioc、Core、启动文件、链接脚本）按这块板改，App 用 Chassis_test 的底盘代码。**2026-11-11 起跑的是底盘程序**：底盘模块三个文件和 Chassis_test 一样，`robot.c` 按整车接线把两路 CAN 对调了（电机 CAN1、板间 CAN2），见「现在跑的：底盘程序」。中间（11-09~11-11）跑过 M2006、四个 M3508 的上板测试。
 > 底盘本身的进度、接口、上板步骤、容易错的地方都以 `Chassis_test/notes.md` 为准，这里只记这块板的硬件和与 C 板版不一样的地方。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-11-29 提交了 2026-11-24 改的 CAN1 位时序（还是 1 Mbps，采样点约 71% → 81%），见最后一节。2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
+> 最后更新：2026-12-04 CAN2 加了 yaw RS05 的过滤器（组 15），云台相对角改成用 yaw 每 1 ms 的应答自己算，不再用 0x110 里那个 10 ms 才更新的角；yaw 20 ms 没应答或报故障就 RELAX；CAN2 上那个没有电机的大疆 manager 删了。0x110 格式没变，云台板固件没变。ARM 0 警告（FLASH 65344 B），主机检查 19767 项过；没烧、没上板，见最后一节。2026-11-29 提交了 2026-11-24 改的 CAN1 位时序（还是 1 Mbps，采样点约 71% → 81%），见最后一节。2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
 
 ## 当前状态
 
@@ -40,13 +40,14 @@
 |---|---|---|
 | 四个 M3508（C620 ID 1 前右、2 后右、3 后左、4 前左，2026-11-11 起） | CAN1：CN7 / CN15（2-pin，1 CANL、2 CANH），R10 板载终端 | CAN2 |
 | 板间指令 0x110（云台板 → 底盘板） | CAN2：CN8 / CN9（4-pin），R11 板载终端。整车上 CN8 经 CAN2 / RS05 总线分电板、过滑环到 C 板 CAN1，CN8 的 1 脚（5 V）空着 | CAN1 |
-| 大疆过滤器 / 0x110 过滤器 | CAN1 组 0 / CAN2 组 16 | CAN2 组 14 / CAN1 组 2 |
+| yaw RS05 的应答（只收，用来算云台相对角；2026-12-04 起） | CAN2，和 0x110 同一路 | 没有，用 0x110 里的角 |
+| 大疆过滤器 / 0x110 过滤器 / RS05 过滤器 | CAN1 组 0 / CAN2 组 16 / CAN2 组 15（2026-12-04 起；CAN2 的大疆组 14 不再配） | CAN2 组 14 / CAN1 组 2 / 没有 |
 
-- 上电默认 RELAX：CAN1 每 1 ms 发一帧全 0 的 0x200；CAN2 只收不发（这一路的 manager 没有电机，SendAll 什么也不发）。CAN2 上还有云台的两个 RS05，都是扩展帧，两个过滤器都不收；CAN2 的大疆过滤器（组 14）照样开着，这一路上没有大疆电机，收不到东西。
-- 指令只认 CAN2 来的 0x110：50 ms 没收到就 RELAX。云台板 `Gimbal_test_RS05` 每 10 ms 在它的 CAN1 上发一帧（指令来自它的 test_cmd 调试变量；2026-11-21 从每 1 ms 改的，这块板的固件没变，见根目录 notes 最后一节）。云台主控上电要先发一段 RELAX：底盘电机还没反馈就收到运动模式会锁住，要再收到一次 RELAX 才解除。
+- 上电默认 RELAX：CAN1 每 1 ms 发一帧全 0 的 0x200；CAN2 只收不发。2026-12-04 起 CAN2 上是一个 RS05 manager，只注册 yaw（ID 取自云台工程的 `gimbal_config.h`），从不调 `RS05_Manager_SendAll`；组 15 收两个 RS05 的应答（类型 2），驱动按 ID 只认 yaw。原来 CAN2 上那个没有电机的大疆 manager 删了：它只负责启动 CAN2，SendAll 什么也不发，组 14 在这一路上收不到东西；现在由 `RS05_Manager_Start` 启动 CAN2。
+- 模式、平移速度只认 CAN2 来的 0x110：50 ms 没收到就 RELAX。云台相对角不用帧里的，用 yaw RS05 的应答自己算；yaw 20 ms 没应答或报故障也 RELAX（2026-12-04 起，见最后一节）。云台板 `Gimbal_test_RS05` 每 10 ms 在它的 CAN1 上发一帧（指令来自它的 test_cmd 调试变量；2026-11-21 从每 1 ms 改的，这块板的固件没变，见根目录 notes 最后一节）。云台主控上电要先发一段 RELAX：底盘电机还没反馈就收到运动模式会锁住，要再收到一次 RELAX 才解除。
 - 没有云台板时单独测底盘：`robot.c` 里临时把 `ChassisLink_GetCmd` 换成调试器改的 `volatile ChassisCmd_t`，或者用 USB-CAN 往 CN8 / CN9 发 0x110（格式见 `Shared/Link/chassis_link.h`）。
 - 自动重发：CAN1 上 0x200 比四个反馈（0x201~0x204）优先，不会输掉仲裁，只有出错或没人应答（电调没上电）时才重发；电调都没上电时第一帧一直在重发，后面两帧排在另外两个邮箱里，三个邮箱占满以后 SendAll 返回 HAL_BUSY（robot.c 忽略）；电调上电后先补发这三帧，它们是电机掉线时发的，底盘那时是 RELAX，都是 0。CAN2 这块板不发，没影响；以后加底盘 → 云台回传帧正好要它（根目录 notes 第 4 节）。
-- 调试器里看：`chassis_mode`、`chassis_fault`、斜坡后的 `chassis_vx_mps` / `chassis_vy_mps` / `chassis_wz_dps`、收到的指令 `chassis_cmd`（这几个在 `Infantry_Chassis.c`）；`chassis_motors[0..3]`（前左、前右、后右、后左，即 ID 4、1、2、3）的 `feedback_count`、`speed_rpm`、`speed.target_rpm`、`output_current`；板间最后一帧的时间 `chassis_link_tick`（`chassis_link.c`）。
+- 调试器里看：`chassis_mode`、`chassis_fault`、斜坡后的 `chassis_vx_mps` / `chassis_vy_mps` / `chassis_wz_dps`、收到的指令 `chassis_cmd`（这几个在 `Infantry_Chassis.c`）；`chassis_motors[0..3]`（前左、前右、后右、后左，即 ID 4、1、2、3）的 `feedback_count`、`speed_rpm`、`speed.target_rpm`、`output_current`；板间最后一帧的时间 `chassis_link_tick`（`chassis_link.c`）；yaw RS05 的应答 `robot_yaw`（`robot.c`）的 `feedback_tick`、`position_rad`、`fault`。
 - 上板按 `Chassis_test/notes.md`「上板步骤与验收」做，那边第 1 步第 1 条的"4 个 C620 接 CAN2"在这块板上是 CAN1，`robot.c` 已经改好。
 
 ### 底盘版 robot.c 的主机检查（2026-11-11）
@@ -125,8 +126,8 @@
 |---|---|
 | `F405_Project.ioc` | 芯片 STM32F405RGTx（LQFP64）。<br>HSE 8 MHz、PLLM 4（C 板 12 MHz、PLLM 6）；其余时钟一样：SYSCLK 168 MHz、APB1 42 MHz、APB2 84 MHz、PLLQ 4。<br>CAN 配置：分频 3 / BS1 9 / BS2 4 = 1 Mbps，开自动离线恢复，RX0 中断优先级 0，这些一样；**两路都开了自动重发**（2026-11-11，Chassis_test 没开）；**CAN1 的位时序 2026-11-24 改成分频 2 / BS1 16 / BS2 4 / SJW 4**（还是 1 Mbps，采样点约 81%，见最后一节），CAN2 没变。<br>CAN1 引脚 PB8 RX / PB9 TX（C 板 PD0/PD1），CAN2 引脚 PB12 RX / PB13 TX（C 板 PB5/PB6）。<br>多了 PC1 `CAN1_STB`、PC2 `CAN2_STB` 两个推挽输出，初始低电平，见「上板前要知道的」第 1 条 |
 | 生成的代码 | `can.c` 差引脚、`AutoRetransmission` 和 CAN1 的位时序。<br>`gpio.c` 多了 STB 两个引脚，`main.h` 多了它们的宏。<br>`main.c` 只差 `PLLM = 4`。<br>`stm32f4xx_hal_conf.h` 的 `HSE_VALUE` 是 8000000。<br>启动文件、链接脚本、`STM32F405xx` 宏、`stm32f405xx.h` 换成 F405 的 |
-| `App/robot.c` | 两路 CAN 对调（2026-11-11，按整车接线）：`Infantry_Chassis_Init(&robot_can1)`（C 板版是 `robot_can2`）；`ChassisLink_Init(&hcan2)`（C 板版是 `hcan1`）；接收回调里 `ChassisLink_ProcessRxFrame` 在 CAN2 那一支（C 板版在 CAN1）。这三处的注释跟着改了 |
-| `CMakeLists.txt` | 工程名 `F405_Project`。工程在仓库根目录下一层，所以 `SHARED_DIR` 是 `../Shared`（Chassis_test 是 `../../../Shared`） |
+| `App/robot.c` | 两路 CAN 对调（2026-11-11，按整车接线）：`Infantry_Chassis_Init(&robot_can1)`（C 板版是 `robot_can2`）；`ChassisLink_Init(&hcan2)`（C 板版是 `hcan1`）；接收回调里 `ChassisLink_ProcessRxFrame` 在 CAN2 那一支（C 板版在 CAN1）。这三处的注释跟着改了。<br>2026-12-04 起还多了 CAN2 上的 yaw RS05：`robot_can2` 换成只收不发的 RS05 manager，`Robot_Loop` 用 yaw 的应答算云台相对角、yaw 掉线 RELAX（Chassis_test 配的是 GM6020 云台，还用 0x110 里的角） |
+| `CMakeLists.txt` | 工程名 `F405_Project`。工程在仓库根目录下一层，所以 `SHARED_DIR` 是 `../Shared`（Chassis_test 是 `../../../Shared`）。2026-12-04 起多编 `rs05.c`，include 路径多了 RS05 驱动和云台工程的 gimbal 目录（只为 `gimbal_config.h`） |
 
 一样的部分：`App/` 里 `robot.h` 和底盘模块三个文件（`Infantry_Chassis.c/.h`、`chassis_config.h`）、其余 Core 文件、Drivers 的文件列表（只差芯片头文件）、`CMakePresets.json`。
 
@@ -134,7 +135,7 @@
 
 两边不会自动同步。
 - 底盘模块三个文件两边要一样：哪边改了，另一边跟着改。CarSim（整车主机仿真）编的是 Chassis_test 那份，所以改了要在 Chassis_test 里跑 CarSim。
-- `robot.c` 两边按各自的板子分 CAN，只有上表那三处不同。别的改动（比如以后换指令源、加模块）两边都要改，改完再对一遍。
+- `robot.c` 两边按各自的板子分 CAN，只有上表那几处不同（CAN 对调三处；2026-12-04 起这边还有 CAN2 上的 yaw RS05）。别的改动（比如以后换指令源、加模块）两边都要改，改完再对一遍。
 - .ioc 两边芯片不同，没法直接 diff；Chassis_test 加了外设，这边要按下面的引脚表在 CubeMX 里重新选引脚。
 
 ```bash
@@ -368,3 +369,30 @@ MCU 引脚分配没变，只多了两处用法；其余是电源、插座。
 - `.ioc` 里改、CubeMX 生成 `can.c`：CAN1 分频 3 → 2、BS1 9 → 16 TQ、SJW 1 → 4 TQ，BS2 还是 4 TQ，还是 1 Mbps。CAN2 没动（分频 3 / BS1 9 / BS2 4 / SJW 1）。
 - 换算（APB1 42 MHz）：原来 42 / 3 = 14 MHz，一位 1 + 9 + 4 = 14 TQ，采样点 (1 + 9) / 14 ≈ 71.4%；现在 42 / 2 = 21 MHz（TQ 约 47.6 ns），一位 1 + 16 + 4 = 21 TQ，采样点 (1 + 16) / 21 ≈ 81.0%。
 - 11-29 提交前在 %TEMP% 全量编译 ARM Debug：0 警告，FLASH 63904 B、RAM 11128 B。改了以后有没有上过板没记。
+
+## 2026-12-04 CAN2 收 yaw RS05 的应答，自己算云台相对角（ARM 0 警告、主机上验过；没烧、没上板）
+
+- 为什么：0x110 降到 100 Hz 以后，帧里的云台相对角 10 ms 才更新一次（底盘每转 100°/s 最多落后约 1°，小陀螺时平移分到各轮的目标每 10 ms 跳一次）。想让它实时，原来只能把 0x110 提回 1 kHz（C 板 CAN1 多占 10%~12%）。yaw RS05 和这块板的 CAN2 本来就在同一路上，云台板每 1 ms 给它发一帧，它每帧都回类型 2 应答（输出轴角度），这块板把应答收进来自己算就行，总线上一帧不多：这块板本来就在给这些帧回 ACK，过滤器只决定收不收进 FIFO。
+- 定下来的两点：
+  - 0x110 格式不动，这块板不用帧里的角。删掉的话每帧只少 2 字节，100 Hz 下约省 0.2% 总线；可 Chassis_test（GM6020 那套）就没有角度来源了，CarSim、HostTest 的 chassis_cmd 场景也得改。云台板固件逐字节没变，不用重烧。
+  - yaw 的 CAN ID、方向、中值不抄一份：CMake 把 `Test_Module/Gimbal/Gimbal_test_RS05/App/gimbal` 加进 include 路径，robot.c 直接 include 那边的 `gimbal_config.h`。只存一份，RM-Tuner 照旧读写那一个文件。改了这三个，两块板都要重编、重烧。
+- 改了什么：
+  - `App/robot.c`：`robot_can2` 换成 RS05 manager，只注册 yaw（`GIMBAL_YAW_CAN_ID`），永远不调 `RS05_Manager_SendAll`，一发就和云台板抢着控制 yaw 了。`RS05_Manager_Start` 给 CAN2 配组 15（扩展帧、类型 2；yaw、pitch 的应答都进来，驱动按 ID 只认 yaw）并启动 CAN2；接收回调 CAN2 那一支加了 `RS05_Manager_ProcessRxFrame`。`Robot_Loop` 在 `ChassisLink_GetCmd` 之后用 `robot_yaw.position_rad` 覆盖 `cmd.gimbal_yaw_rel_deg`，式子和云台板 `gimbal.c` 的 `Gimbal_AxisRead` 一样：方向 × 折到 ±180°((读数 − 中值) × 57.3)。`RS05_IsOnline(…, 20 ms)` 为 0（20 ms 没应答，或 fault 不为 0）就把模式改成 RELAX。
+  - CAN2 上原来那个没有电机的大疆 manager 删了：它只负责启动 CAN2，组 14 在这一路上收不到东西，SendAll 什么也不发。
+  - `CMakeLists.txt`：加了 `rs05.c`、`Shared/Devices/RS05` 和 gimbal 目录（目录里找不到 `gimbal_config.h` 时 CMake 直接报错）。
+  - 注释、说明跟着改：README、`docs/整车通讯图.svg`（F405 收什么、滑环断了以后底盘多久 RELAX；F405 那行字在浏览器里量过，右端到 x≈752，没压到 795 处的 F405 框边和后面的滑环）、`Shared/Link/chassis_link.h` 的帧格式和 `CHASSIS_LINK_PERIOD_MS` 两处、云台工程 `gimbal_config.h` 开头。
+- 20 ms 的来由：云台板每 1 ms 发一帧，RS05 每帧都回，正常最多隔 2 ms，20 ms 就是真出问题了。这 20 ms 里角度停着不动，按小陀螺 36°/s 算平移方向最多偏约 0.7°。云台板自己判 yaw 掉线要 100 ms（之后整车无力、云台锁住），这块板会先停。yaw 恢复以后，底盘直接按 0x110 的模式接着动、不锁；要是断满了 100 ms，云台板那边已经锁住，发来的就是 RELAX。
+- 验证：
+  - `%TEMP%` 全量编译：F405 0 警告，text 63568 → 65008 B、bss 10792 → 10800 B（FLASH 63904 → 65344 B，RAM 11128 → 11136 B）；robot.c 再加 `-Wextra -Wconversion -Wshadow` 也是 0 警告。Gimbal_test_RS05、Gimbal_test、Chassis_test 0 警告，`.bin` 和改前逐字节相同。
+  - 主机检查（`%TEMP%\yawlisten_host`，没进仓库）：真的 robot.c、底盘模块、chassis_link、rs05、can_bus、DJI 驱动，配假 HAL；过滤器按 bxCAN 的寄存器排法（32 位掩码、16 位列表）逐位模拟。19767 项全过：
+    - 过滤器：CAN1 组 0；CAN2 组 15（FR1 `0x10000004`、FR2 `0xF8000006`，只比较类型 2、扩展帧、数据帧）和组 16；组 14 及其余各组都没配。CAN2 收 yaw / pitch 的应答和 0x110；C 板发给 RS05 的写参数、停止、使能、读参数、类型 0，远程帧，0x205 这类标准帧都不收。
+    - 0x110 里故意写 −50°，yaw 实际在 30°：底盘拿到 29.9935°（RS05 位置量化一格约 0.022°），跟随的 wz 稳在 89.98°/s（Kp 3）。电机多转一整圈或少转一整圈，角度不变。
+    - yaw 以 360°/s 相对底盘转 1.5 s（跨 ±180° 两次）：每 1 ms 都跟得上，和另算的双精度结果最多差 0.00009°；同样的情况只用 0x110 的角最多落后 3.24°。
+    - yaw 应答停掉（pitch、0x110 照常）：第 21 ms RELAX，0x200 全 0，第一帧应答回来就回到 FOLLOW；fault 不为 0 时当拍 RELAX；0x110 停掉照旧 51 ms RELAX。
+    - 全程 CAN2 一帧没发，CAN1 每 1 ms 一帧 0x200。
+    - 把 robot.c 故意改坏 5 种（不覆盖角度、不判超时、方向取反、不处理 RS05 接收、超时写成 100 ms），分别 7、4、7、14、3 项失败，都抓得出来。
+- 要注意：
+  - 云台相对角的式子现在有两份：这里一份，云台板 `Gimbal_AxisRead` 一份。以后 yaw 不是 1:1（`Gimbal_AxisRead` 要加传动比、多圈展开，根目录 notes 第 5 节「整车机械」）时，两处要一起改。
+  - 这块板只认编译进去的中值。以后 RM-Tuner 在 C 板上运行时改 yaw 中值（它的 STM32 端还没写），这块板跟不上，得改 `gimbal_config.h` 再重编两块板。
+  - 换回 GM6020 云台，或者 yaw 电机不在这块板的 CAN2 上，这一套就用不了，要退回用 0x110 里的角。
+- 上板怎么看（只烧这块板，云台板照常跑）：`robot_yaw.feedback_tick` 每 1 ms 跳、`fault` 为 0；手转云台，枪口朝车头时 `chassis_cmd.gimbal_yaw_rel_deg` 接近 0，俯视逆时针转是正、转 90° 读 +90 左右；拔掉过滑环的 CAN 或者断开云台板，底盘 20 ms 内 RELAX。
