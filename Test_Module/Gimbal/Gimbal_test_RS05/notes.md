@@ -1380,6 +1380,15 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - 主机仿真（HostTest、HostTest_RS05、CarSim）的指令源还是 test_cmd，那边云台锁住时底盘照旧降成不跟随，和 robot_cmd 不一样了。
 - CAR_STATUS 的云台角转成 0.01° 时是截断不是四舍五入（`RobotCmd_ToCentiDeg`），最多差 0.01°：前面 RM-Link 回显 6.59、IMU 6.60 就是这个。不改。
 
+## 2026-12-04 切换 VS Code 开发环境（clangd 配置）
+
+- 现象：用 VS Code 打开工程时 `robot.c` 大量报 `Unknown type name 'uint32_t'` 和 `Call to undeclared function`。
+- 原因：工程编译数据库在 `build/Debug/compile_commands.json`，`clangd` 默认扫描不到，且未放行 `arm-none-eabi-gcc` 查询内置系统头文件路径。
+- 修改：新增 `.vscode/settings.json`，配置 `clangd.arguments`（`--compile-commands-dir=${workspaceFolder}/build/Debug`、`--query-driver=**/arm-none-eabi-gcc*`、`--header-insertion=never`），并禁用微软 C/C++ 插件的 IntelliSense（`C_Cpp.intelliSenseEngine: disabled`）避免冲突。
+- 生效方式：在 VS Code 中执行 `Ctrl+Shift+P` -> `clangd: Restart language server`。
+- 烧录与调试：新增 `.vscode/tasks.json` 和 `.vscode/launch.json`，复用 OpenOCD（`D:/DevEnv/DevEnv/DevEnv/openocd-v0.12.0-i686-w64-mingw32/bin/openocd.exe`）和 `D:/OpenOCD_Config/DAPLink/stm32f4.cfg`；`Ctrl+Shift+B` 一键编译并下载运行，`F5` 通过 Cortex-Debug 下载并调试。
+- 迁移全局配置：将 clangd、CMake compile_commands 同步、OpenOCD 烧录任务与 Cortex-Debug 调试配置迁移至 VS Code 全局用户目录（`%APPDATA%\Code\User\settings.json` 与 `tasks.json`），固件路径改用 `build/Debug/${workspaceFolderBasename}.elf` 以适配所有 STM32F4 工程，并删除工程内重复的 `.vscode/`。
+
 ## 2026-12-04 底盘板改成自己收 yaw 的应答（这边固件没变）
 
 - F405_Project 的 CAN2 加了组 15，把 yaw RS05 回给这块板的应答也收进去，自己算云台相对角（1 ms 一帧），不再用 0x110 里的 `gimbal_yaw_rel`。0x110 格式没变，这边照旧每 10 ms 发、照旧填这个角（Chassis_test 那套还在用）。细节见 F405_Project/notes.md 最后一节。

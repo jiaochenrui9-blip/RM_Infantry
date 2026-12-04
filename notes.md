@@ -452,3 +452,13 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
   - 底盘多了一条 RELAX 条件：yaw 20 ms 没应答或报故障。调试器停住 C 板时，底盘 20 ms 就无力（原来靠 0x110 超时，要 50 ms）。
   - F405 的 CAN2 只收不发，CAN2 上那个没有电机的大疆 manager 删了；CAN2 过滤器现在是组 15（RS05 应答）和组 16（0x110），组 14 不再配。
 - 验证：4 个 ARM 工程 0 警告，没改代码的三个 `.bin` 逐字节相同；主机检查 19767 项过，5 种故意改坏的版本都抓得出来。细节、上板怎么看见 F405_Project/notes.md 最后一节。云台板不用重烧，F405 要重烧。
+
+
+## 2026-12-04 CAN 过滤器注释与编辑器配置
+
+- **当前进度**：修正 `Shared/BSP/can_bus.c` 的过滤器位布局注释，记录 F405 和 RS05 云台的 clangd 配置。
+- **已验证**：F405_Project、Power、Chassis_test、Gimbal_test、RS05_test 和 Gimbal_test_RS05 的 ARM Debug 全量编译通过，均为 0 警告。RS05 云台的 clangd 读取 `build/Debug/compile_commands.json` 后检查 `App/robot.c`，0 错误。
+- **未验证**：烧录、上板和 VS Code 界面补全。
+- **对外接口**：固件接口和 CAN 帧格式未变。
+- **注意事项和踩过的坑**：标准 ID 在 32 位过滤器中从 bit 21 开始，写入高 16 位时左移 5 位。使用 clangd 前先生成 Debug 编译数据库。
+- **下一步**：继续按底盘和云台各自的笔记进行上板验证。
