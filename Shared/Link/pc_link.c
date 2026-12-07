@@ -10,28 +10,13 @@ _Static_assert(sizeof(PcLink_Heartbeat_t) == 6U, "心跳 6 B");
 _Static_assert(sizeof(PcLink_Ack_t) == 4U, "应答 4 B");
 
 #define PC_LINK_SOF         0xA5U
+#define PC_LINK_HEADER_LEN  5U      /* SOF、data_len、seq、CRC8 */
 #define PC_LINK_MAX_FRAME   (PC_LINK_MAX_DATA_LEN + PC_LINK_OVERHEAD)
 
-/* 拆帧的状态：下一个字节应该是帧里的哪个字段，顺序就是帧的顺序 */
-typedef enum
-{
-    PC_LINK_WAIT_SOF = 0,   /* 找帧头 0xA5 */
-    PC_LINK_LEN_L,          /* data_len 低字节 */
-    PC_LINK_LEN_H,          /* data_len 高字节 */
-    PC_LINK_SEQ,
-    PC_LINK_CRC8,           /* 收到它就校验帧头 */
-    PC_LINK_CMD_L,
-    PC_LINK_CMD_H,
-    PC_LINK_DATA,           /* 收 data_len 个字节 */
-    PC_LINK_CRC16_L,
-    PC_LINK_CRC16_H         /* 收到它就校验整帧 */
-} PcLink_State_e;
-
-/* 拆帧用 */
-static PcLink_State_e pc_link_state;
+/* 拆帧用。字段在帧里的位置：[0] SOF，[1][2] data_len，[3] seq，[4] CRC8，[5][6] cmd，
+   [7] 起是 data，最后 2 个字节是 CRC16。收到第几个字节就知道它是哪个字段，所以只记收了几个 */
 static uint8_t pc_link_frame[PC_LINK_MAX_FRAME];    /* 收到的原始字节，CRC 要按原样算 */
-static uint16_t pc_link_pos;                        /* pc_link_frame 里已有的字节数 */
-static uint16_t pc_link_len;                        /* 这一帧的 data_len */
+static uint16_t pc_link_pos;                        /* pc_link_frame 里已有的字节数，0 = 在找帧头 */
 
 /* 拆出来的结果 */
 static PcLink_RobotCmd_t pc_link_robot_cmd;         /* 最新一帧控制帧 */
@@ -75,8 +60,8 @@ static uint16_t PcLink_Crc16(const uint8_t *p, uint16_t n)
     return c;
 }
 
-/* 收齐一帧、校验都过了：按命令码存结果 */
-static void PcLink_ProcessFrame(void)
+/* 收齐一帧、校验都过了：按命令码存结果。len 是 data 段的长度 */
+static void PcLink_ProcessFrame(uint16_t len)
 {
     uint8_t seq = pc_link_frame[3];
     uint16_t cmd = (uint16_t)(pc_link_frame[5] | ((uint16_t)pc_link_frame[6] << 8));
@@ -85,7 +70,7 @@ static void PcLink_ProcessFrame(void)
     switch (cmd)
     {
     case PC_LINK_CMD_ROBOT:
-        if (pc_link_len >= sizeof(PcLink_RobotCmd_t))
+        if (len >= sizeof(PcLink_RobotCmd_t))
         {
             memcpy(&pc_link_robot_cmd, data, sizeof(PcLink_RobotCmd_t));
             pc_link_robot_tick = HAL_GetTick();
@@ -97,7 +82,7 @@ static void PcLink_ProcessFrame(void)
         break;
 
     case PC_LINK_CMD_ESTOP:
-        if (pc_link_len >= 1U)
+        if (len >= 1U)
         {
             pc_link_estop = (data[0] != 0U) ? 1U : 0U;
             pc_link_ack_pending = 1U;
@@ -107,7 +92,7 @@ static void PcLink_ProcessFrame(void)
 
     case PC_LINK_CMD_HEARTBEAT:
         /* data[0..3] timestamp，data[4] src。只回上位机的，别和别的节点互相回 */
-        if ((pc_link_len >= sizeof(PcLink_Heartbeat_t)) && (data[4] == PC_LINK_SRC_PC))
+        if ((len >= sizeof(PcLink_Heartbeat_t)) && (data[4] == PC_LINK_SRC_PC))
         {
             memcpy(&pc_link_heartbeat_timestamp, data, sizeof(uint32_t));
             pc_link_heartbeat_pending = 1U;
@@ -120,99 +105,54 @@ static void PcLink_ProcessFrame(void)
 }
 
 /* 帧头校验没过：开头那个 0xA5 是假的（噪声，或者数据里正好有个 0xA5）。
-   真帧的 SOF 可能就在后面 4 个字节里，回到 WAIT_SOF，把这 4 个字节重新喂一遍。
-   4 个字节最多走到“等 CRC8”，不会再触发校验，所以这里的递归只有一层。 */
+   真帧的 SOF 可能就在后面 4 个字节里：从其中第一个 0xA5 起挪到开头接着收，没有就重新找帧头。
+   挪过来的最多 4 个字节，帧头还没收齐，不用马上再校验 */
 static void PcLink_Resync(void)
 {
-    uint8_t rest[4];
+    uint16_t i = 1U;
 
-    memcpy(rest, &pc_link_frame[1], sizeof(rest));
-    pc_link_state = PC_LINK_WAIT_SOF;
-    for (uint8_t i = 0U; i < sizeof(rest); i++)
+    while ((i < PC_LINK_HEADER_LEN) && (pc_link_frame[i] != PC_LINK_SOF))
     {
-        PcLink_RxByte(rest[i]);
+        i++;
     }
+    pc_link_pos = (uint16_t)(PC_LINK_HEADER_LEN - i);
+    memmove(pc_link_frame, &pc_link_frame[i], pc_link_pos);
 }
 
 void PcLink_RxByte(uint8_t byte)
 {
-    /* 除了 WAIT_SOF 丢掉的字节，每个字节都按原样存一份，两个 CRC 要对原始字节算 */
-    if (pc_link_state == PC_LINK_WAIT_SOF)
+    uint16_t len;
+
+    /* 找帧头：不是 0xA5 就丢。找到以后每个字节都按原样存，两个 CRC 要对原始字节算 */
+    if ((pc_link_pos == 0U) && (byte != PC_LINK_SOF))
     {
-        if (byte != PC_LINK_SOF)
-        {
-            return;
-        }
-        pc_link_pos = 0U;
+        return;
     }
     pc_link_frame[pc_link_pos++] = byte;
-
-    switch (pc_link_state)
+    if (pc_link_pos < PC_LINK_HEADER_LEN)
     {
-    case PC_LINK_WAIT_SOF:
-        pc_link_state = PC_LINK_LEN_L;
-        break;
-
-    case PC_LINK_LEN_L:
-        pc_link_len = byte;
-        pc_link_state = PC_LINK_LEN_H;
-        break;
-
-    case PC_LINK_LEN_H:
-        pc_link_len = (uint16_t)(pc_link_len | ((uint16_t)byte << 8));
-        pc_link_state = PC_LINK_SEQ;
-        break;
-
-    case PC_LINK_SEQ:
-        pc_link_state = PC_LINK_CRC8;
-        break;
-
-    case PC_LINK_CRC8:
-        /* 长度也要查：超过上限 pc_link_frame 装不下 */
-        if ((PcLink_Crc8(pc_link_frame, 4U) != byte) || (pc_link_len > PC_LINK_MAX_DATA_LEN))
-        {
-            PcLink_Resync();
-            break;
-        }
-        pc_link_state = PC_LINK_CMD_L;
-        break;
-
-    case PC_LINK_CMD_L:
-        pc_link_state = PC_LINK_CMD_H;
-        break;
-
-    case PC_LINK_CMD_H:
-        pc_link_state = (pc_link_len > 0U) ? PC_LINK_DATA : PC_LINK_CRC16_L;
-        break;
-
-    case PC_LINK_DATA:
-        /* data 从第 7 个字节开始，收满 data_len 个才往下走 */
-        if (pc_link_pos == (uint16_t)(7U + pc_link_len))
-        {
-            pc_link_state = PC_LINK_CRC16_L;
-        }
-        break;
-
-    case PC_LINK_CRC16_L:
-        pc_link_state = PC_LINK_CRC16_H;
-        break;
-
-    case PC_LINK_CRC16_H:
-    {
-        /* 帧头过了 CRC8，长度可信；CRC16 错就是这一帧坏了，整帧丢掉 */
-        uint16_t crc = (uint16_t)(pc_link_frame[7U + pc_link_len] | ((uint16_t)byte << 8));
-
-        if (PcLink_Crc16(pc_link_frame, (uint16_t)(7U + pc_link_len)) == crc)
-        {
-            PcLink_ProcessFrame();
-        }
-        pc_link_state = PC_LINK_WAIT_SOF;
-        break;
+        return;
     }
 
-    default:
-        pc_link_state = PC_LINK_WAIT_SOF;
-        break;
+    len = (uint16_t)(pc_link_frame[1] | ((uint16_t)pc_link_frame[2] << 8));
+    if (pc_link_pos == PC_LINK_HEADER_LEN)
+    {
+        /* 帧头收齐：校验 CRC8。长度也要查，超过上限 pc_link_frame 装不下 */
+        if ((PcLink_Crc8(pc_link_frame, 4U) != byte) || (len > PC_LINK_MAX_DATA_LEN))
+        {
+            PcLink_Resync();
+        }
+    }
+    else if (pc_link_pos == (uint16_t)(len + PC_LINK_OVERHEAD))
+    {
+        /* 整帧收齐。帧头过了 CRC8，长度可信；CRC16 错就是这一帧坏了，整帧丢掉 */
+        uint16_t crc = (uint16_t)(pc_link_frame[7U + len] | ((uint16_t)byte << 8));
+
+        if (PcLink_Crc16(pc_link_frame, (uint16_t)(7U + len)) == crc)
+        {
+            PcLink_ProcessFrame(len);
+        }
+        pc_link_pos = 0U;
     }
 }
 

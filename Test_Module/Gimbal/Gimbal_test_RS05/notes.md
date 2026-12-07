@@ -1395,3 +1395,22 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - 这边只改了 `gimbal_config.h` 开头的注释：yaw 的 CAN ID、方向、中值 F405 也 include 过去用。ARM 0 警告，`.bin` 和改前逐字节相同，不用重烧。
 - 以后改 `GIMBAL_YAW_CAN_ID`、`GIMBAL_YAW_DIRECTION`、`GIMBAL_YAW_ZERO_RAD` 里任何一个（重标中值、改电机 ID），F405 也要重编、重烧；只烧这边的话，底盘跟随会对不正、平移方向会偏。`Gimbal_AxisRead` 的算法改了（比如以后加 yaw 传动比）也一样：F405 的 robot.c 里有一行同样的式子。
 - 这边 RELAX 时每 1 ms 发停止帧，RS05 照样回应答，F405 照样有角度。这块板断电、复位或者被调试器停住时，RS05 收不到指令就不回话，F405 20 ms 后 RELAX（0x110 超时是 50 ms）。
+
+## 2026-12-07 pc_link 拆帧去掉状态枚举（ARM 0 警告、电脑上和旧版逐字节对过；没烧）
+
+### 改了什么
+- `Shared/Link/pc_link.c` 的 `PcLink_RxByte` 原来是 10 个状态的 enum（WAIT_SOF → LEN_L → LEN_H → SEQ → CRC8 → CMD_L → CMD_H → DATA → CRC16_L → CRC16_H）。每个字节本来就都存进 `pc_link_frame`，第几个字节就是哪个字段，状态和 `pc_link_pos` 是同一个信息。现在只看 `pc_link_pos`（已收字节数，0 = 在找帧头），只有两个时刻做事：收齐 5 字节帧头（`PC_LINK_HEADER_LEN`）时校验 CRC8 和长度；收齐 `len + 9` 字节时校验 CRC16、调 `PcLink_ProcessFrame(len)`，pos 清 0。
+- 删了 `PcLink_State_e`、`pc_link_state`、`pc_link_len`：data_len 就在 `pc_link_frame[1]`、`[2]` 里，用的时候现读；`PcLink_ProcessFrame` 改成参数传 len。
+- `PcLink_Resync`（帧头校验没过）原来把后 4 个字节重新喂给 `PcLink_RxByte`（递归一层）；现在在 `pc_link_frame[1..4]` 里找第一个 0xA5，从它起 memmove 到开头接着收，没有就 pos 清 0。挪过来的最多 4 个字节，帧头还没收齐，结果和重新喂一遍一样。
+- 行为不变：CRC8 错从后面的 0xA5 重找，CRC16 错整帧丢（不回头找），长度 > 180 的帧头丢掉。pc_link.h、pc_link_dma.c、robot_cmd.c 没动，对外接口不变。
+
+### 验证
+- ARM Debug 0 警告，FLASH 76392 → 76284 B，RAM 12128 → 12120 B（`pc_link.c.obj` text 1364 → 1204、bss 223 → 220）。pc_link.c 用工程的编译命令加 `-Wextra -Wconversion -fsyntax-only` 0 警告（塞一行故意窄化的能报出来）。
+- 电脑上（%TEMP%\pclink_simplify\test，没放进工程）：git 里的旧版和新版编进同一个程序（函数改名成 Old_* / New_*），喂同一串字节，每个字节后比已收字节数（旧版在 WAIT_SOF 时算 0）、缓冲里已收的内容、控制帧和它的 tick、`GetRobotCmd` 返回值、急停锁存、心跳、应答 seq。
+  - 定向 50 项全过：PROTOCOL.md 的心跳、CHASSIS_CMD 向量（测试自己的打包先和这两个向量逐字节对过）；前面 1~4 个 0xA5；假帧头 `A5 06 A5`；假 SOF 后 0~3 个字节、真 SOF 落在帧头第 2~5 字节；长度 0、180；CRC8 对但长度 181 / 0xFFFF 的帧头丢掉；CRC16 错、data 翻一位只丢这一帧；src 2 的心跳不回；ESTOP 位锁存、下一帧不带也锁着、急停帧解除并应答 seq。
+  - 随机字节流（好帧背靠背、噪声、翻一位、截断、少 / 多一个字节、假帧头、CRC8 对的超长帧头，0xA5 占五分之一）4 个种子共约 2.3 亿字节，两版每个字节后都一致；每 300 万个事件约 45 万控制帧、15 万心跳、18 万应答、4 万次急停锁上 / 解开。
+  - 8 种故意改坏的新版（Resync 丢掉那 4 字节、从第 2 字节开始找、memmove 起点错一位、帧尾差 1、收完不清 pos、CRC8 少算 1 字节、长度上限 +1、CRC16 低字节取错）都在前 431 个字节内报不一致。
+- 没做：烧录、上板。逻辑等价，上板怎么看同 11-29 那节（调试器里看 `pc_link_robot_tick` 跟着 tick 走）。
+
+### 要知道的
+- ESP-NOW 的 `main/frame.c`（`Frame_RxByte`）同日按同样的写法改了，两份又一样（见 ESP-NOW/notes.md 最后一节）。改拆帧规则时两处一起改。

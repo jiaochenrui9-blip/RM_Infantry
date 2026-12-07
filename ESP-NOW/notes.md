@@ -83,7 +83,7 @@
 
 ### 文件
 - `main/link_config.h`：`LINK_IS_BRIDGE`（1 桥端 / 0 车端，git 里存的是 1）、信道 1、921600、车端 UART2 引脚（GPIO16 RX、GPIO17 TX）、LED GPIO2、心跳 100 ms、断开 500 ms、LINK_STATUS 200 ms。
-- `main/frame.c/.h`：串口拆帧和打包，状态机和 C 板 `PcLink_RxByte` 一样（CRC8 错把后 4 个字节重新喂一遍找 SOF，CRC16 错整帧丢）。
+- `main/frame.c/.h`：串口拆帧和打包，写法和 C 板 `PcLink_RxByte` 一样：只按已收字节数拆，收齐 5 字节帧头校验 CRC8 和长度，收齐整帧校验 CRC16；CRC8 错从帧头后 4 个字节里的第一个 0xA5 接着收（memmove 到开头），CRC16 错整帧丢。原来是 10 个状态的 enum + 把后 4 个字节重新喂一遍，2026-12-07 两边一起改的，规则没变（见最后一节）。
 - `main/main.c`：Wi-Fi STA + ESP-NOW、配对、两个方向转发、桥端 LINK_STATUS、车端日志。
 - `sdkconfig.defaults`：`sdkconfig` 被 .gitignore 忽略，手改过的 240 MHz、flash 80 MHz / 4 MB、`FREERTOS_HZ` 1000 记在这里。HZ 是 100 的话链路任务每圈等串口那一下是 10 ms。
 - `tools/link_watch.py`：只接两块 ESP32 时看通不通。自动认串口（只试 CP210x / CH34x / FTDI，921600 下拆得出 LINK_STATUS 的是桥端，115200 下有 `link:` 日志的是车端），每秒一行：LINK_STATUS 几帧、车端 ESP32 在不在线、RSSI、这一秒桥端发几包（失败几包）收几包；车端插在同一台电脑上时把它的日志也打出来；退出时给结论（退出码 0 = 通）。`--loop`：车端 GPIO16、GPIO17 短接，每 20 ms 发一个心跳帧走一圈回来，量往返时间和丢帧，这样才验得到 DATA 那条路（LINK_STATUS 只说明链路心跳通）；接着 C 板时回来的是 C 板回的心跳（src 2）。打开串口时 DTR、RTS 先拉成无效，免得把 DevKit 复位；串口被 RM-Tuner、RM-Link、VS Code 监视器占着时打不开。离线测了 47 项：PROTOCOL.md 向量；拆桥端固件仿真写出的字节（前面加一段夹着 0xA5 的上电乱码）；假串口跑整个 main（认串口、排除 DAPLink、回环中位 8.7 ms 对上假设备的 8 ms 延迟、车端没连上 / 没短接 / 没有桥端 / 没插 USB 转串口几种结论）。
@@ -147,3 +147,16 @@
   - ESP32 模组本身仅 3.3 V（GPIO 不耐 5 V），CH340 DevKit 底板带 `5V`（或丝印 `VIN`）脚经板载 LDO 转 3.3 V。
   - C 板丝印 `UART2`（`J30`，STM32 `USART1`）线序为 `1:RXD(PB7) / 2:TXD(PA9) / 3:GND / 4:5V(VCC_5V)`，串口上拉 3.3 V 可直连 GPIO16/17。但 `VCC_5V`（SY8510）整板上限 1 A（供 MCU + CAN 收发器后手册标余量 100 mA），而 ESP32 射频发射峰值达 350~500 mA：插电脑 USB 看车端日志时只接 `TX/RX/GND` 三根线不接 5 V；脱机上车优先从 PWM/DBUS 口的 `VCC_5V_M`（TPS54540，需接 24 V）取 5 V 进 ESP32 的 `5V/VIN`。
   - 实测经典 ESP32 只插 USB 运行时屏蔽罩稳态偏热（约 50 °C 上下、能按住），属 40 nm 射频常开（`WIFI_PS_NONE`）+ 240 MHz + 板载 AMS1117 压降的正常温升；上车固定时铁壳留出散热空间、别用热熔胶或泡棉全包死。
+
+## 2026-12-07 frame.c 拆帧去掉状态枚举，和 C 板 pc_link 一起改（两种角色 IDF 0 警告、电脑上和旧版逐字节对过；没烧）
+
+- 改法和 C 板 `Shared/Link/pc_link.c` 一样（见 Gimbal_test_RS05/notes.md 最后一节）：`Frame_RxByte` 删了 10 个状态的 `Frame_State_e`、`frame_state` 和 `frame_len`，只看 `frame_pos`（已收字节数，0 = 在找帧头）。收齐 5 字节帧头（`FRAME_HEADER_LEN`）时校验 CRC8 和长度，收齐 len + 9 字节时校验 CRC16，对了就返回帧长。`Frame_Resync` 不再把后 4 个字节递归喂回 `Frame_RxByte`，改成在里面找第一个 0xA5、memmove 到开头接着收。
+- 返回帧长之前 `frame_pos` 已经清 0，但 `frame_buf` 没动：下一个 0xA5 来之前 `Frame_Get()` 拿到的还是这一帧，`frame.h` 里“下次调之前有效”照旧成立，main.c 不用改。
+- 验证：
+  - IDF 6.0.1 两种角色 0 警告（工程拷到 %TEMP% 编）。bin 桥端 764944 → 764688 B，车端 768592 → 768320 B；改之前这两个数和 11-28 记的一样。
+  - 电脑上（%TEMP%\frame_simplify\test，没放进工程）：把 git 里的旧版和新版编进同一个程序，喂同一串字节，每个字节后比返回值、返回非 0 时的整帧、已收字节数（旧版在 WAIT_SOF 时算 0）、缓冲里已收的内容。
+    - 定向 60 项全过：PROTOCOL.md 的两个向量、前面 1~4 个 0xA5、`A5 06 A5`、假 SOF 后 0~3 个字节、长度 0 / 180、CRC8 对但长度 181 / 0xFFFF 的帧头、CRC16 错、data 翻一位、拆完以后下一个 0xA5 之前 `Frame_Get()` 不变。
+    - 随机字节流 5 组共约 7.9 亿字节、约 660 万帧，两版一致。
+    - 9 种故意改坏的版本都在前 434 个字节内报不一致。
+    - MinGW `-Wall -Wextra -Wconversion` 0 警告。
+- 两块板上还是旧固件，拆帧结果一样，不用为这个重烧；以后因为别的改动重烧时会一起带上。
