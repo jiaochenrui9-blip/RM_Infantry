@@ -111,7 +111,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - CH340 插上是 `/dev/ttyUSB0`（`crw-rw---- root dialout`），by-id 名 `usb-1a86_USB_Serial-if00-port0`，USB 全速 12M。ModemManager 开着，`mmcli -L` 没把它当 modem；brltty 没开。
 - 读原始字节：`stty -F /dev/ttyUSB0 921600 raw -echo` 后 `timeout 3 cat /dev/ttyUSB0`。`-echo` 不能漏：tty 默认把收到的字节回显，会从 TX 发回 C 板。
   - 第一次 3 s 0 字节，原因是 C 板烧错了固件。当时 Pi 这边查过：读完波特率还是 921600；插上 3 分钟后读的，ModemManager 早探测完了，也没占这个口。波特率不对也会收到乱码，0 字节就是 CH340 的 RX 脚上没有跳变，以后再碰到先查 C 板在不在发、TX / RX 接反没有。
-  - 重烧以后 3 s 收到 1740 B，正好 60 帧 × 29 B：每帧 `a5 14 00` 开头、cmd 是 `01 02`（CAR_STATUS），帧之间没有多余字节，60 帧 seq 连续。C 板 → Pi 在 921600 下通了；Pi → C 板第 1 步发心跳时验。C 板重烧的是哪一版（有没有 12-07 改的 pc_link.c 拆帧）没确认。
+  - 重烧以后 3 s 收到 1740 B，正好 60 帧 × 29 B：每帧 `a5 14 00` 开头、cmd 是 `01 02`（CAR_STATUS），帧之间没有多余字节，60 帧 seq 连续。C 板 → Pi 在 921600 下通了；Pi → C 板第 1 步发心跳时验。C 板重烧的是当时 main 上编的 Gimbal_test_RS05（Gimbal_test_RS05、Shared 和 fce611a 一样），带 12-07 改的 pc_link.c 拆帧，所以第 1 步的心跳往返也是新拆帧第一次在板子上收帧：往返不通时，C 板的拆帧也要怀疑。
 - 第二次推送经 `board`（k1）：`git push -f board HEAD:main` 快进到新提交，板子工作区跟着更新、`git status` 干净；再按「每次改完」第 3、4 条的命令编译、运行，照样打出那一行。日常流程走通了（非快进的强推还没碰到过）。
 
 ### 第 1 步：串口这半边——读 C 板的帧，测心跳往返
