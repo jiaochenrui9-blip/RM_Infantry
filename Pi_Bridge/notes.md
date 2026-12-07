@@ -1,0 +1,211 @@
+# Pi_Bridge：Muse Pi Pro 当无线桥
+
+> 记进度和注意事项。一步一个对话：开工前先看「当前进度」「开发流程」和这一步的条目；做完把结果记在这一步下面，再改「当前进度」。
+
+## 当前进度（2026-12-07）
+
+- 只定了计划和分步，代码一行没写，目录里只有这份笔记。
+- 下一步：第 0 步（开发流程 + 接线）。
+
+## 要做成什么样
+
+RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse Pi Pro。
+
+```
+现有（不动）：RM-Link ─USB 串口 921600─ 桥端 ESP32 ═ESP-NOW═ 车端 ESP32 ─UART 921600─ C 板 USART1
+新加：        RM-Link ═UDP（手机热点 Wi-Fi）═ Muse Pi 上的 pi_bridge ─CH340 921600─ C 板 USART1
+```
+
+- RM-Link 的「传输方式」下拉框加一项「UDP → Muse Pi」，填主机名（默认 `k1.local`）和端口；「串口 → ESP32 发射端」「模拟车」不动。
+- C 板固件不改。两种桥到 C 板都是 J30（外壳丝印 UART2，即 USART1）这一个口、同样的帧，一次只能接一样：车端 ESP32，或者 Pi 的 CH340。
+- pi_bridge 做的事就是两块 ESP32 加起来做的事（见 ESP-NOW/notes.md「做法」）：
+  - UDP → 串口：一个 UDP 包就是一整帧，原样写串口，记下发包的地址。
+  - 串口 → UDP：字节过拆帧（CRC8、CRC16 都对才要），一帧一个 UDP 包，发给最近一次来包的地址；还没来过包就丢。
+  - cmd 不看。
+
+## 定下来的（2026-12-07）
+
+- 代码放 `RM_Infantry/Pi_Bridge/`，和 `ESP-NOW/`、`Upper_Computer/` 并列。命令码和 data 布局直接 include `Shared/Link/pc_link.h`（只依赖 `stdint.h`，Linux 的 gcc 能直接编），协议只存一份。板子上的 `~/study/gimbal_comm`（tag v1）留作存档，不再往里写。
+- **Pi 不生成任何帧**：不发控制帧、不替电脑续命、不发自己的心跳。电脑、RM-Link、Wi-Fi、pi_bridge 哪一环断了，C 板都收不到控制帧，100 ms（`PC_LINK_TIMEOUT_MS`）后整车无力，和 ESP-NOW 那条一样。心跳由 RM-Link 发、C 板回，量的是电脑 ⇄ C 板全程。
+  - 第 1 步为了单独测串口，Pi 会自己发心跳；第 3 步接成桥时一定要删掉。C 板只看 src，Pi 的心跳它也会回一份，转到 RM-Link 后，RM-Link 拿 Pi 的时间戳和自己的时钟相减，往返时间就乱了。
+- 用 UDP 不用 TCP：控制帧过时就没用，不要重传造成的卡顿；帧自带 CRC 和 seq。
+- 1 个 UDP 包 = 1 帧：RM-Link `app.js` 的 `tx()` 每次编码一帧、调一次 `transport.write`，UDP 传输层一次 write 发一个包就成立。所以 UDP 那边不用拆帧，只有串口这边要拆。
+- RM-Link 的 UDP 放 Electron 主进程（Node 的 `dgram`），经 preload + IPC 给页面用。网页里发不了 UDP，所以只有桌面版有这个选项，网页版（Chrome / Edge 打开的）没有。
+- pi_bridge 单线程 `poll`：同时等串口 fd、UDP socket 和定时（每秒一行统计）。
+- 串口设备、波特率、UDP 端口都从命令行给，不写死（以后换 Jetson 这类小电脑也能直接用），大概是 `pi_bridge /dev/ttyUSB0 921600 <端口>`，第 0~2 步定下来改这里。C 板这一路是 921600 8N1。
+
+## 先不做的
+
+- LINK_STATUS（0x0202）：ESP32 桥端自己生成，Pi 先不发。RM-Link 的 RSSI、丢包率会显示 `--`；「在线」看的是 CAR_STATUS，往返时间看 C 板回的心跳，这两个照常。
+- RM-Tuner 走 UDP：要用 Pi 调参时再加。
+- 视觉命令码（0x03xx）、多线程、gdb：视觉阶段、用到再说。
+- 比赛时控制一般走官方链路，这个桥是平时练习、调试用的（规则手册还没看）。
+
+## 开发流程
+
+源码只在电脑上的 `C:\Project\RM_Infantry` 改；板子上的 `~/RM_Infantry` 只用来编译、运行，不在上面改。和烧 STM32 一样：电脑上改完，“推”到板子上跑。
+
+- 不在板子上（SSH FS）直接改：两份会对不上；SSH FS 新建的文件是 CRLF。走 git 推过去，板子上检出的是 LF（电脑 `core.autocrlf=true`，仓库里存的是 LF）。
+- Windows 上的编辑器找不到 `termios.h`、`sys/socket.h`、`poll.h`，会报红线；以板子上 `cmake --build` 的输出为准。
+- 直接在 main 上做，不开分支（原来定的 `pi-bridge` 分支不用了）：本机各个对话共用这一个工作区，这里切到别的分支，别的对话开工时也在那个分支上，提交会落到那里。Pi_Bridge 是新目录，别的工程都不编它，没验收的代码放 main 上不影响别人，验没验收看这份笔记。别的对话推 GitHub（origin）时 Pi_Bridge 会一起上去。
+
+第 0 步要搭的（搭完把实际用的命令改到这里）：
+
+- 电脑 `~/.ssh/config` 加别名。板子 IP 是手机热点 DHCP 分的（`ip addr` 里带 `dynamic`），会变，所以用 mDNS 名：
+
+  ```
+  Host k1
+    HostName k1.local
+    User feixue
+  ```
+
+  第一次我自己在 PowerShell 里 `ssh k1` 连一次（known_hosts 里只记了 10.224.43.12，会问主机密钥；agent 的 BatchMode 答不了这个提示），指纹应是 `SHA256:xRq1Kz6mB4h33TnhSATwddwN218klBhlj5SLMCbe/rw`，对上了输 yes。
+- 板子上建空仓库，允许推送时直接更新工作区：
+
+  ```
+  git init -b main ~/RM_Infantry
+  git -C ~/RM_Infantry config receive.denyCurrentBranch updateInstead
+  ```
+
+- 电脑上 `git remote add board k1:RM_Infantry`，第一次 `git push board HEAD:main` 把整个历史推过去（`.git` 约 52 MB）。推完在板子上 `ls ~/RM_Infantry` 看文件在不在；没有就在板子上 `git -C ~/RM_Infantry reset --hard` 一次。
+
+每次改完（agent 照这个做）：
+
+1. 电脑上改，`git commit`。我自己写的部分我直接在电脑上改文件，agent 负责提交、推、编译、运行、看报错。
+2. `git push -f board HEAD:main`：把电脑当前的提交推成板子上的 main，工作区跟着更新。板子上那份只是部署目标，所以可以 `-f`（改了提交、换了分支都能推）。板子工作区有没提交的改动时推送会被拒，说明有人在板子上改了，先查。
+3. 编译：`ssh k1 "cd ~/RM_Infantry/Pi_Bridge && cmake -B build && cmake --build build"`。
+4. 运行一律加 `timeout`，防止死循环卡住：`ssh k1 "timeout 10 ~/RM_Infantry/Pi_Bridge/build/pi_bridge …"`。
+5. 不用 sudo：agent 输不了密码。feixue 在 dialout 组，开串口本来就不用 sudo。要 sudo 的（关 Wi-Fi 省电、`apt install`、systemd 系统服务）写出命令，我自己敲。
+6. 板子的登录 shell 是 zsh：通配符匹配不到文件时直接报 `no matches found`，整条命令不执行。多行命令用 `ssh k1 bash -s <<'EOF' … EOF` 交给 bash。
+7. ssh 加 `-o BatchMode=yes`：密钥不行直接报错，不会卡在密码提示上。
+8. 电脑这边的测试脚本放 `Pi_Bridge/tools/`，在电脑上用 Python 跑（电脑有 Python 3.14）。
+
+分工（这个目录是学 Linux C 的主线）：
+
+- 每一步开工前，我先说打算怎么写（文件怎么拆、主循环怎么安排），再动手。
+- pi_bridge 的关键逻辑我自己写：串口配置、poll 主循环、拆帧怎么接进来、UDP 收发、转发规则。样板（CMake、命令行参数、打印）可以让 agent 写，但我要说得出关键逻辑、自己设计测试、找出至少一个潜在问题。
+- agent 负责讲 Linux 和 STM32 的差异、看编译报错、查越界和边界情况。电脑上的测试脚本和 RM-Link（Electron）的改动不是主线，agent 可以直接写，我审。
+- 代码先给最小版本，一步只加一点，先跑通再解释。
+
+## 分步
+
+### 第 0 步：开发流程 + 接线
+
+- 按「开发流程」搭好 ssh 别名、板子上的仓库、`board` 远程。建 `Pi_Bridge/CMakeLists.txt` 和一个只打一行字的 `main.c`，走一遍「改 → 提交 → 推 → 编 → 跑」。
+- CMake：`-Wall -Wextra`；include 路径加 `../Shared/Link`。拆帧要是用 ESP-NOW 那份，源文件加 `../ESP-NOW/main/frame.c`、include 加 `../ESP-NOW/main`（第 1 步定）。根目录 `.gitignore` 已经忽略 `build/`。
+- 接线（断电接）：CH340 插 Pi 的 USB-A，另一头接 C 板 J30。J30 线序 `1 RXD(PB7) / 2 TXD(PA9) / 3 GND / 4 5V`：
+  - CH340 TX → 1，CH340 RX ← 2，GND ↔ 3；**4（5V）不接**。
+  - CH340 模块有 3.3 V / 5 V 跳线的选 3.3 V。
+  - C 板照平时那样供电，不从 CH340 取电。
+  - CH340 只有一个，插在 Pi 上时电脑就不能用它看串口了。
+- 验收：推完板子上是新代码；`cmake --build` 0 警告；`ls -l /dev/ttyUSB0`、`ls /dev/serial/by-id/` 能看到 CH340（`dmesg` 要 sudo，用这两个代替）。
+
+### 第 1 步：串口这半边——读 C 板的帧，测心跳往返
+
+不接 Wi-Fi、不接 RM-Link，只用 Pi 和 C 板，验证 921600 下两个方向都通，把 poll 主循环搭起来。
+
+- `serial_open(dev, baud)`：沿用 gimbal_comm 的写法（open + `cfmakeraw` + `tcsetattr` + `tcflush`），波特率从参数来（921600 → `B921600`）。读之前 poll 已经说有数据了，VMIN / VTIME 该怎么设要想一下。
+- 拆帧，开工前先定用哪份：
+  - 推荐直接编 `ESP-NOW/main/frame.c`：`Frame_RxByte` 收齐一帧返回帧长、`Frame_Get` 取帧、`Frame_Pack` 打包，只依赖 `string.h`。ESP32 桥就用它，规则和 C 板 `pc_link.c` 一样，电脑上对过 PROTOCOL.md 的向量，也和旧版喂过几亿字节的随机流。Pi 做的事和 ESP32 桥一样，拆帧只存一份。“不看参考重写拆帧”另外当练习做，不进仓库。
+  - frame.c 的状态是 static 全局，只能拆一路字节流。这里只有串口要拆（UDP 那边一个包就是一帧），够用。
+- 主循环：`poll` 等串口 fd，超时算到下一个定时点（`clock_gettime(CLOCK_MONOTONIC)`，相当于 STM32 的 `HAL_GetTick`）。
+  - 每 200 ms 打包一个心跳（`PC_LINK_CMD_HEARTBEAT`，src 0）写串口；收到 src 2 的心跳算往返时间。
+  - 每秒打一行：收了多少字节、拆出几帧（CAR_STATUS、心跳各几帧）、最新 CAR_STATUS 的 mode / flags / 云台角。
+- 不发控制帧，尤其不带 ENABLE：验证链路用不着，电机上着电时云台会动。
+- 验收（C 板现在的固件：不开上位机也每 50 ms 发一帧 29 B 的 CAR_STATUS；每个控制周期都会回心跳）：
+  - 每秒约 20 帧 CAR_STATUS + 5 帧心跳回复，字节数和帧数对得上（20 × 29 + 5 × 15 = 655 B/s）。字节多出来，说明有拆不出帧的东西（波特率、接线）。
+  - 心跳往返时间有数：C 板约 1 ms 一个周期，加上 CH340 的 USB 延迟，应该在几毫秒。跑 1 分钟不断档，往返时间记下来，第 3 步当基准。
+  - 可选：发 ESTOP active=1 → 收到 0x0407 ACK，CAR_STATUS 的 flags 带 ESTOP；再发 active=0 解开。
+  - 拔 CH340、C 板断电时 poll / read 返回什么、程序怎么表现，记下来。
+- 学的：termios 的波特率常量、poll、单调时钟、`write` 没写完（返回值小于长度）、小端 + packed 结构体 memcpy。
+
+### 第 2 步：UDP 这半边——Pi ⇄ 电脑互发，量 Wi-Fi 延迟
+
+串口那半边不动，主循环里加一个 UDP socket。先单独把 Wi-Fi 这一段量清楚：会不会丢包、延迟会不会偶尔超过 100 ms（C 板的超时）。
+
+- Pi：`socket(AF_INET, SOCK_DGRAM)`，`bind` 固定端口（这一步定端口号，RM-Link 的默认值跟它一样），加进 poll；收到包记下对方地址（`recvfrom` 填的 `sockaddr_in`），原样回过去。回环只是这一步临时用，第 3 步换成转发。
+- 电脑：`tools/udp_probe.py`（agent 可以直接写）：50 Hz 发带序号、时间戳的包，收回环，统计丢包、往返时间中位数 / 最大值、超过 50 ms 和 100 ms 的次数。主机名默认 `k1.local`。
+- 先用现在的设置跑 1 分钟以上，记结果。板子的 NetworkManager 开着 Wi-Fi 省电（`/etc/NetworkManager/conf.d/default-wifi-powersave-on.conf`：`wifi.powersave = 3`），网卡驱动是 Realtek `8852bs`，省电实际生不生效不知道。有尖峰就关掉省电再测一次（要 sudo，我自己敲）：
+
+  ```
+  sudo nmcli connection modify "vivo X200s" 802-11-wireless.powersave 2
+  sudo nmcli connection up "vivo X200s"
+  ```
+
+  只改这个热点的连接配置。第二条会让 Wi-Fi 重连，SSH 会断一下。
+- 收不到回包时先查：Windows 防火墙（第一次可能弹提示；热点多半被认成“公用网络”，要允许公用）；电脑上的代理（Bettbox）开着 TUN 的话先关掉试一次；`k1.local` 解析不了就先用 IP。
+- 学的：`socket` / `bind` / `recvfrom` / `sendto`、`sockaddr_in`、`htons` 字节序、UDP 的包边界（一次 `recvfrom` 拿一个包）。
+- 验收：1 分钟约 3000 个包，丢包是 0 或接近 0；往返时间的中位数、最大值记在这里；定下要不要关省电。
+
+### 第 3 步：接成桥——UDP ⇄ 串口透传
+
+把两半接起来，用电脑上的脚本验证电脑 ⇄ Pi ⇄ C 板全程，先不动 RM-Link。
+
+- 规则（就是两块 ESP32 的做法）：
+  - UDP 收到一个包 → 原样写串口，记下对方地址。包长要不要先查（超过 189 B，或者长度和帧头里的 data_len 对不上就丢），开工前定；C 板自己会校验 CRC。
+  - 串口字节 → `Frame_RxByte` → 拆出一帧就 `sendto` 最近一次来包的地址；还没来过包就丢，计数。
+- 删掉第 1 步 Pi 自己发心跳的代码、第 2 步的回环（原因见「定下来的」）。
+- 每秒一行：UDP 收 / 发几个包、这一秒里相邻两个 UDP 包的最大间隔（超过 100 ms，C 板那一下就无力了）、串口收 / 写多少字节、拆出几帧、丢了几个（没对端、长度不对）。CAR_STATUS 的 mode / flags 可以接着打，第 5 步看失控保护用。
+- 电脑：`udp_probe.py` 加一种模式：打包 HEARTBEAT（src 0）发给 Pi，收 C 板回的 src 2 心跳算全程往返，顺便数每秒收到几帧 CAR_STATUS。打包先和 PROTOCOL.md 的心跳向量逐字节对一次。
+- 可选的中间一步：CH340 的 TX、RX 短接（不接 C 板），发出去的帧原样回来，只测 Pi 这一段。
+- 验收：电脑上 CAR_STATUS 每秒约 20 帧；全程往返 ≈ 第 2 步的 Wi-Fi 往返 + 第 1 步的串口往返；跑 10 分钟，丢弃计数不涨。
+- 想清楚的：`write` 没写完、`EINTR`；串口拔了 poll 返回什么、程序该退出还是等；两台电脑同时发会怎样（回包跟着最后一个走）；这个 UDP 端口热点里谁都能发，所以热点要有密码，不在公共网络上开。
+
+### 第 4 步：RM-Link 加「UDP → Muse Pi」
+
+RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent 可以写，我审。
+
+- `electron/main.js`：主进程用 `dgram` 开 UDP。连接时主机名只解析一次（`dns.lookup` 走系统解析，电脑上 `ping k1.local` 能通），之后直接发 IP，不要每个包都解析。收到的包经 `webContents.send` 给页面。
+- `electron/preload.js`（新文件）：`contextBridge` 暴露 open / send / close / 收包回调。窗口开着 `sandbox: true`，preload 拿不到 dgram 这类 Node 模块，只能用 `contextBridge`、`ipcRenderer`，所以 UDP 只能放主进程。`package.json` 的 `build.files` 是逐个列的，要把 preload.js 加上，不然打出来的 exe 里没有。
+- `js/transport.js`：加 `UdpTransport`，接口和 `SerialTransport` 一样（`connect` / `disconnect` / `write` / `onData` / `onClose` / `isOpen` / `name`），`supported()` 看 preload 暴露的对象在不在。收到的字节照样喂 `L.Parser`，`app.js` 的收发逻辑不改。
+- `index.html` / `app.js`：下拉框加 `udp`，加主机、端口两个输入框，存进 cfg；网页版里这一项禁用（和不支持 Web Serial 时禁用串口一样）。
+- 要测：Pi 程序没开时发包，电脑这边会不会报错（端口不可达）。报错要当成“等待数据”，不要直接断开。
+- 验收：第一次 `npm install`（要下 Electron）；`npm test` 照旧过；`npm start` 开发版连 Pi（pi_bridge + C 板），显示在线、往返时间、C 板状态；选串口（ESP32）、模拟车照旧能用。最后 `npm run dist:win` 重新打 exe。
+- 文档：`Upper_Computer/README.md` 写这种传输方式；`docs/PROTOCOL.md` 开头的链路图补一句 UDP（1 包 = 1 帧）。
+
+### 第 5 步：联调 + 失控保护
+
+5a（不接电机，现在就能做）：
+
+- RM-Link（UDP）→ Pi → C 板，不使能：在线、往返时间、云台角正常。往返时间和 ESP-NOW 那条比一下。
+- 断链后 Pi 不再往 C 板写，分四种情况试：①关 RM-Link ②电脑断 Wi-Fi ③关手机热点 ④kill pi_bridge。
+  - ①②③：看 pi_bridge 每秒那行，UDP 收 0、串口写 0；也可以在调试器里看 C 板的 `pc_link_robot_tick` 停住不走。
+  - ④：程序没了，自然不会写。
+- C 板 100 ms 进无力本身已经在电脑上测过（Gimbal_test_RS05/notes.md：停发 100 ms 在线、150 ms 无力），这里要证明的是 Pi 断链以后不会接着喂帧。
+- 长时间跑（RM-Link 连着 30 分钟）：看 pi_bridge 记的 UDP 最大间隔有没有超过 100 ms、超过几次。
+
+5b（要电机，等车，或者云台单独上电时）：
+
+- 第一次经 Pi 使能：云台周围清空、速度档位调低、手放在电源开关上，RM-Link 里空格是急停。
+- 跟随状态下 kill pi_bridge、断 Wi-Fi → 云台 100 ms 内无力；急停 → 收到 ACK 并锁存，只有解除帧能解。
+- ESP-NOW 那条使能以后的控制也还没测，两条可以一起测。
+
+### 第 6 步（按需）：上车用
+
+- 开机自启：systemd 服务，`Restart=on-failure`。用户服务不用 sudo，但要开机就跑得 `loginctl enable-linger`（一般要 sudo）；也可以直接写系统服务。串口改用 `/dev/serial/by-id/…`，换 USB 口不变名。
+- SIGINT / SIGTERM 时关掉 fd、打一行退出原因。
+- 车上给 Pi 供电：从 24 V 降压。启动和轻负载 5V/2A，满载多外设 12V/3A（见 `D:\linux\notes.md`「刷完后的检查」）。C 板 J30 的 5V 只有约 100 mA 余量，不能给 Pi 供电。
+- 收尾：README（目录、整车接线写两种桥）、总 notes 第 1 节目录树。
+
+## 环境和硬件
+
+- 板子：Muse Pi Pro（K1，riscv64，8 核，8 GB），Bianbu 2.3.5（Ubuntu 24.04 底子）；gcc 13.2.0、cmake 3.28.3、git 2.43.0，装了 gdb、strace。
+- Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑能解析 `k1.local`。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
+- 网络：板子和电脑都连手机热点「vivo X200s」，IP 是 DHCP 分的（2026-12-07 板子 10.224.43.12，电脑 10.224.43.96）。板子上没装 ufw。
+- CH340（1a86:7523，ch341 驱动）→ `/dev/ttyUSB0`。
+- C 板这一路：USART1（PA9 TX / PB7 RX），J30 4-pin，921600 8N1，DMA 接收、主循环读 NDTR。100 ms 收不到控制帧整车无力；急停锁存，只有急停帧 active=0 能解；只回 src 0 的心跳；不开上位机也每 50 ms 发 CAR_STATUS。
+- 流量：RM-Link 每秒发控制帧 0x0102 约 51 帧、RC_INPUT 0x0101 约 51 帧（C 板不处理、丢掉）、心跳 5 帧，急停时加发 ESTOP；进 C 板约 2.3 KB/s。C 板回 CAR_STATUS 20 帧/s + 心跳约 5 帧/s。
+
+## 要实测的
+
+- CH340 在 Linux 上跑 921600：第 1 步看字节数和帧数对不对得上。
+- Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量，第 5 步长时间跑。
+- Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步。
+
+## 参考
+
+- 帧格式、CRC、测试向量：`Upper_Computer/docs/PROTOCOL.md`。命令码、data 布局：`Shared/Link/pc_link.h`。合并后的命令码表、ESP32 桥的做法：`ESP-NOW/notes.md`。
+- C 板这边：`Shared/Link/pc_link.c`、`pc_link_dma.c`，`Test_Module/Gimbal/Gimbal_test_RS05/App/robot_cmd/`，Gimbal_test_RS05/notes.md 最后几节。
+- RM-Link：`Upper_Computer/js/transport.js`（传输层接口）、`js/app.js`（`tx()`、`onFrame()`、`connect()`）、`electron/main.js`。
+- 以前写的 Linux 串口代码：板子上 `~/study/gimbal_comm`（v1：`serial_open`、`print_hex`、Parser）、`~/study/serial_demo`。
+- Linux 学习笔记、板子刷机和 SSH：`D:\linux\notes.md`。
