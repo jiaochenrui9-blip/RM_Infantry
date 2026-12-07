@@ -4,8 +4,8 @@
 
 ## 当前进度（2026-12-07）
 
-- 只定了计划和分步，代码一行没写，目录里只有这份笔记。
-- 下一步：第 0 步（开发流程 + 接线）。
+- 第 0 步做了一大半：板子上的仓库、第一次推送、编译运行、ssh 别名 k1、CH340（`/dev/ttyUSB0`）都好了（见第 0 步下面的记录）；还差两件：921600 下从 C 板一个字节都没收到，在查；经 `board`（k1）推第二次。
+- 直接在 main 上做，不开分支（见「开发流程」）。
 
 ## 要做成什么样
 
@@ -99,6 +99,17 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - C 板照平时那样供电，不从 CH340 取电。
   - CH340 只有一个，插在 Pi 上时电脑就不能用它看串口了。
 - 验收：推完板子上是新代码；`cmake --build` 0 警告；`ls -l /dev/ttyUSB0`、`ls /dev/serial/by-id/` 能看到 CH340（`dmesg` 要 sudo，用这两个代替）。
+
+记录（2026-12-07）：
+
+- 电脑 `~/.ssh/config` 加了 `Host k1`（`ssh -G k1` 解析出 k1.local / feixue）；`git remote add board k1:RM_Infantry`。
+- 板子上 `git init -b main ~/RM_Infantry`、`receive.denyCurrentBranch updateInstead`。板子没装 ninja，有 make，CMake 用 Unix Makefiles。
+- 第一次推送：k1.local 的主机密钥还没认，先走旧 IP：`git push 10.224.43.12:RM_Infantry HEAD:main`，约 52 MB、13 s。往空仓库推也直接检出了工作区，不用 `reset --hard`；板子 HEAD 和电脑一样，`git status` 干净，文件是 LF。
+- 编译：0 警告（`build/CMakeFiles/pi_bridge.dir/flags.make` 里确认是 `-Wall -Wextra`、`-I…/Shared/Link`），`pc_link.h` 在板子的 gcc 13.2 上直接能编；运行打出 `pi_bridge: PC_LINK_TIMEOUT_MS = 100`。编完板子 `git status` 还是干净的（`build/` 被忽略），以后推送不会因为编译产物被拒。
+- 认了 k1 的主机密钥以后，`ssh -o BatchMode=yes k1` 能免密登录。
+- CH340 插上是 `/dev/ttyUSB0`（`crw-rw---- root dialout`），by-id 名 `usb-1a86_USB_Serial-if00-port0`，USB 全速 12M。ModemManager 开着，`mmcli -L` 没把它当 modem；brltty 没开。
+- 读原始字节：`stty -F /dev/ttyUSB0 921600 raw -echo` 后 `timeout 3 cat /dev/ttyUSB0`，**3 s 0 字节**（应该约 580 B/s），读完波特率还是 921600；插上 3 分钟后读的，ModemManager 早探测完了。波特率不对也会收到乱码，0 字节说明 CH340 的 RX 脚上没有跳变，要查 C 板有没有在发、接线。
+- 还没做：查清 0 字节；经 `board` 推第二次（以后都是这种：覆盖已检出的工作区），验日常流程。
 
 ### 第 1 步：串口这半边——读 C 板的帧，测心跳往返
 
