@@ -4,8 +4,9 @@
 
 ## 当前进度（2026-12-07）
 
-- 第 0 步做了一大半：板子上的仓库、第一次推送、编译运行、ssh 别名 k1、CH340（`/dev/ttyUSB0`）都好了（见第 0 步下面的记录）；还差两件：921600 下从 C 板一个字节都没收到，在查；经 `board`（k1）推第二次。
+- 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
+- 下一步：第 1 步（串口这半边）。开工前我先说打算怎么写（文件怎么拆、主循环怎么安排）。
 
 ## 要做成什么样
 
@@ -49,7 +50,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - Windows 上的编辑器找不到 `termios.h`、`sys/socket.h`、`poll.h`，会报红线；以板子上 `cmake --build` 的输出为准。
 - 直接在 main 上做，不开分支（原来定的 `pi-bridge` 分支不用了）：本机各个对话共用这一个工作区，这里切到别的分支，别的对话开工时也在那个分支上，提交会落到那里。Pi_Bridge 是新目录，别的工程都不编它，没验收的代码放 main 上不影响别人，验没验收看这份笔记。别的对话推 GitHub（origin）时 Pi_Bridge 会一起上去。
 
-第 0 步要搭的（搭完把实际用的命令改到这里）：
+第 0 步搭好的（换电脑、板子重刷系统时照这个重搭）：
 
 - 电脑 `~/.ssh/config` 加别名。板子 IP 是手机热点 DHCP 分的（`ip addr` 里带 `dynamic`），会变，所以用 mDNS 名：
 
@@ -59,7 +60,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
     User feixue
   ```
 
-  第一次我自己在 PowerShell 里 `ssh k1` 连一次（known_hosts 里只记了 10.224.43.12，会问主机密钥；agent 的 BatchMode 答不了这个提示），指纹应是 `SHA256:xRq1Kz6mB4h33TnhSATwddwN218klBhlj5SLMCbe/rw`，对上了输 yes。
+  新主机名第一次连要认主机密钥，agent 的 BatchMode 答不了这个提示，所以第一次我自己在 PowerShell 里 `ssh k1` 连一次，指纹对上 `SHA256:xRq1Kz6mB4h33TnhSATwddwN218klBhlj5SLMCbe/rw` 输 yes（已经认过）。PowerShell 用的是 Windows 的 OpenSSH，git 推送用的是 Git 自带的 ssh，两个读同一份 `C:\Users\Lenovo\.ssh\config` 和 `known_hosts`，认一次两边都能用。
 - 板子上建空仓库，允许推送时直接更新工作区：
 
   ```
@@ -67,7 +68,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   git -C ~/RM_Infantry config receive.denyCurrentBranch updateInstead
   ```
 
-- 电脑上 `git remote add board k1:RM_Infantry`，第一次 `git push board HEAD:main` 把整个历史推过去（`.git` 约 52 MB）。推完在板子上 `ls ~/RM_Infantry` 看文件在不在；没有就在板子上 `git -C ~/RM_Infantry reset --hard` 一次。
+- 电脑上 `git remote add board k1:RM_Infantry`，第一次 `git push board HEAD:main` 把整个历史推过去（`.git` 约 52 MB，热点上 13 s）。往空仓库推也直接检出了工作区，不用 `reset --hard`。
 
 每次改完（agent 照这个做）：
 
@@ -108,8 +109,10 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 编译：0 警告（`build/CMakeFiles/pi_bridge.dir/flags.make` 里确认是 `-Wall -Wextra`、`-I…/Shared/Link`），`pc_link.h` 在板子的 gcc 13.2 上直接能编；运行打出 `pi_bridge: PC_LINK_TIMEOUT_MS = 100`。编完板子 `git status` 还是干净的（`build/` 被忽略），以后推送不会因为编译产物被拒。
 - 认了 k1 的主机密钥以后，`ssh -o BatchMode=yes k1` 能免密登录。
 - CH340 插上是 `/dev/ttyUSB0`（`crw-rw---- root dialout`），by-id 名 `usb-1a86_USB_Serial-if00-port0`，USB 全速 12M。ModemManager 开着，`mmcli -L` 没把它当 modem；brltty 没开。
-- 读原始字节：`stty -F /dev/ttyUSB0 921600 raw -echo` 后 `timeout 3 cat /dev/ttyUSB0`，**3 s 0 字节**（应该约 580 B/s），读完波特率还是 921600；插上 3 分钟后读的，ModemManager 早探测完了。波特率不对也会收到乱码，0 字节说明 CH340 的 RX 脚上没有跳变，要查 C 板有没有在发、接线。
-- 还没做：查清 0 字节；经 `board` 推第二次（以后都是这种：覆盖已检出的工作区），验日常流程。
+- 读原始字节：`stty -F /dev/ttyUSB0 921600 raw -echo` 后 `timeout 3 cat /dev/ttyUSB0`。`-echo` 不能漏：tty 默认把收到的字节回显，会从 TX 发回 C 板。
+  - 第一次 3 s 0 字节，原因是 C 板烧错了固件。当时 Pi 这边查过：读完波特率还是 921600；插上 3 分钟后读的，ModemManager 早探测完了，也没占这个口。波特率不对也会收到乱码，0 字节就是 CH340 的 RX 脚上没有跳变，以后再碰到先查 C 板在不在发、TX / RX 接反没有。
+  - 重烧以后 3 s 收到 1740 B，正好 60 帧 × 29 B：每帧 `a5 14 00` 开头、cmd 是 `01 02`（CAR_STATUS），帧之间没有多余字节，60 帧 seq 连续。C 板 → Pi 在 921600 下通了；Pi → C 板第 1 步发心跳时验。C 板重烧的是哪一版（有没有 12-07 改的 pc_link.c 拆帧）没确认。
+- 第二次推送经 `board`（k1）：`git push -f board HEAD:main` 快进到新提交，板子工作区跟着更新、`git status` 干净；再按「每次改完」第 3、4 条的命令编译、运行，照样打出那一行。日常流程走通了（非快进的强推还没碰到过）。
 
 ### 第 1 步：串口这半边——读 C 板的帧，测心跳往返
 
@@ -209,7 +212,7 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 
 ## 要实测的
 
-- CH340 在 Linux 上跑 921600：第 1 步看字节数和帧数对不对得上。
+- CH340 在 Linux 上跑 921600：第 0 步 C 板 → Pi 读原始字节，3 s 60 帧、字节数正好对上、seq 连续；Pi → C 板第 1 步验。
 - Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量，第 5 步长时间跑。
 - Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步。
 
