@@ -82,7 +82,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 每次改完（agent 照这个做）：
 
 1. 电脑上改，`git commit`。我自己写的部分我直接在电脑上改文件，agent 负责提交、推、编译、运行、看报错。
-2. `git push -f board HEAD:main`：把电脑当前的提交推成板子上的 main，工作区跟着更新。板子上那份只是部署目标，所以可以 `-f`（改了提交、换了分支都能推）。板子工作区有没提交的改动时推送会被拒，说明有人在板子上改了，先查。
+2. `git push -f board HEAD:main`：把电脑当前的提交推成板子上的 main，工作区跟着更新。板子上那份只是部署目标，所以可以 `-f`（改了提交、换了分支都能推）。板子工作区有没提交的改动时推送会被拒，说明有人在板子上改了，先查。板子上的 main 是电脑 main 的祖先时（平常都是），不带 `-f` 的 `git push board HEAD:main` 就是快进，效果一样；agent 在自动模式下 `-f` 会被拦（1c 碰到过），就用不带的，真要强推（改了已推过去的提交）时我自己敲。
 3. 编译：`ssh k1 "cd ~/RM_Infantry/Pi_Bridge && cmake -B build && cmake --build build"`。
 4. 运行一律加 `timeout`，防止死循环卡住：`ssh k1 "timeout 10 ~/RM_Infantry/Pi_Bridge/build/pi_bridge …"`。
 5. 不用 sudo：agent 输不了密码。feixue 在 dialout 组，开串口本来就不用 sudo。要 sudo 的（关 Wi-Fi 省电、`apt install`、systemd 系统服务）写出命令，我自己敲。
