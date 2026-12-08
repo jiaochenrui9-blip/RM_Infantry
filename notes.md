@@ -475,4 +475,4 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 - 开发流程：源码只在电脑上改，`git push` 到板子上的 `~/RM_Infantry` 编译运行。直接在 main 上做，不开分支：本机各个对话共用一个工作区，这里切了分支，别的对话的提交也会落到那个分支上。
 - 分步（0 流程和接线 → 1 串口半边 → 2 UDP 半边、量 Wi-Fi 延迟 → 3 接成桥 → 4 RM-Link → 5 联调和失控保护 → 6 上车）和板子的环境见 Pi_Bridge/notes.md。
 - 第 0 步做完（同日夜里）：`board` 远程是 `k1:RM_Infantry`（ssh 别名 k1 → 短名 k1；写 k1.local 的话手机热点下每次要解析 30 多秒，见 Pi_Bridge/notes.md「开发流程」），`git push -f board HEAD:main` 推过去，`ssh k1` 在板子上编译运行；CMake + 只打一行字的 main.c 0 警告。CH340 接 C 板 J30 → Pi 的 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，seq 连续）；Pi → C 板第 1 步发心跳时验。C 板烧的是 fce611a 的 Gimbal_test_RS05（带 12-07 的新拆帧），所以这次心跳往返也是新拆帧第一次在板子上收帧。
-- 第 1 步（12-08）：1a 串口 + poll、1b 拆帧做完；1c 心跳往返通了（每 100 ms 一帧，61 s 609 帧全回，往返 1~4 ms、平均 2.75 ms），Pi → C 板 921600 和 C 板新拆帧的收帧都验了。send_heartbeat 评审出的几处还没改，见 Pi_Bridge/notes.md。
+- 第 1 步（12-08）：1a 串口 + poll、1b 拆帧做完；1c 心跳往返通了（每 100 ms 一帧，61 s 609 帧全回，往返 1~4 ms、平均 2.75 ms），Pi → C 板 921600 和 C 板新拆帧的收帧都验了。send_heartbeat 评审出的几处 bff7f20 改完，1c 做完，下一步 1d。细节见 Pi_Bridge/notes.md。
