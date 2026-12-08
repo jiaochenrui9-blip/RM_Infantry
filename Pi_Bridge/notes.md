@@ -6,7 +6,7 @@
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
-- 第 1 步（串口这半边）在做：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。1a 做完：第一版跑通（287b962），按评审改完（0954811），每秒还是 580 B，串口挂断能打印退出（pty 上实测）。下一步 1b 接拆帧。
+- 第 1 步（串口这半边）在做：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。1a 做完：第一版跑通（287b962），按评审改完（0954811），每秒还是 580 B，串口挂断能打印退出（pty 上实测）。1b 拆帧接上了（9a9b99b）：接 C 板每秒 580 B 全部成帧、20 帧 CAR_STATUS；还差转 C 板核对角度方向，做完进 1c 心跳。
 
 ## 要做成什么样
 
@@ -50,7 +50,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 在 CLion 里写（打开 `Pi_Bridge` 目录），工具链用 WSL：
   - CLion 默认工具链的 C 编译器是 PATH 里的 `arm-none-eabi-gcc`，拿它编 Linux 程序，CMake 的编译器检查都过不了（“is not able to compile a simple test program”），整个工程加载失败，到处是红线。
   - 设置 → 构建、执行、部署 → 工具链，`+` 加 WSL（Ubuntu 26.04，gcc 15.2、cmake 4.2.3、make、gdb 都装了）。不要把它挪到第一个：STM32 工程用的是排第一的默认工具链。再到「CMake」里把 Debug 配置的工具链选成 WSL。CMake 报缓存是别的编译器 / 别的路径建的，就点「工具 → CMake → 重置缓存并重新加载项目」。
-  - WSL 里只用来看代码、编一下看报错（Ctrl+F9 编的是 x86 程序，不拿来跑），结果以板子上的 `cmake --build` 和运行为准。两边 glibc 不一样：WSL 是 2.43，`B921600` 就等于 921600，`cfsetospeed(921600)` 也成功；板子是 2.39，`B921600` = 4103，`cfsetospeed(921600)` 返回 -1（EINVAL）。gcc 也不一样（WSL 15 默认 gnu23，板子 13 默认 gnu17），CMake 里定成 C17。
+  - WSL 里只用来看代码、编一下看报错（Ctrl+F9 编的是 x86 程序，不拿来跑），结果以板子上的 `cmake --build` 和运行为准。两边 glibc 不一样：WSL 是 2.43，`B921600` 就等于 921600，`cfsetospeed(921600)` 也成功；板子是 2.39，`B921600` = 4103，`cfsetospeed(921600)` 返回 -1（EINVAL）。gcc 也不一样（WSL 15 默认 gnu23，板子 13 默认 gnu17），CMake 里定成 C17。`CMAKE_C_STANDARD 17` 实际给的是 `-std=gnu17`（`CMAKE_C_EXTENSIONS` 默认开，flags.make 里能看到）；手动用 `-std=c17` 编，`clock_gettime`、`cfmakeraw`、`CRTSCTS`、`cfsetspeed` 全报未声明：严格 ISO 模式下 glibc 不给 POSIX / BSD 扩展。所以不要加 `CMAKE_C_EXTENSIONS OFF`，要加就同时定义 `_DEFAULT_SOURCE`；在 WSL 里手动编也用 `-std=gnu17`。
 - 写完的代码要提交、`git push -f board HEAD:main` 以后才会出现在板子上（见下面「每次改完」）。
 - 直接在 main 上做，不开分支（原来定的 `pi-bridge` 分支不用了）：本机各个对话共用这一个工作区，这里切到别的分支，别的对话开工时也在那个分支上，提交会落到那里。Pi_Bridge 是新目录，别的工程都不编它，没验收的代码放 main 上不影响别人，验没验收看这份笔记。别的对话推 GitHub（origin）时 Pi_Bridge 会一起上去。
 
@@ -199,6 +199,13 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - POLLERR / POLLHUP / POLLNVAL 没单独加判断：改成 revents 有任何一位就 read。串口出了这些事 read 返回 0 或 −1，落进 read 那几个分支；同时还有 POLLIN 时先把剩下的数据读完。O_NONBLOCK 以后 read 多出 −1 + EAGAIN（被别的进程先读走），跳过不退出。
   - pty 上实测（python 开一对 pty）：主端关掉后从端被 hangup（内核 `tty_vhangup`，拔 USB 串口时 usb-serial 调的也是它），从端 revents = 0x19（POLLIN | POLLERR | POLLHUP），read 返回 0；从端关掉后主端 revents = 0x10（只有 POLLHUP），read 返回 −1、EIO，只看 POLLIN 的代码碰到这种就空转。pi_bridge 跑在 pty 从端上，关主端后 1 ms 打出“串口被挂断”、返回 1。1d 拔 CH340 时应该也是 0x19 + read 返回 0，到时实测。
   - EINTR 没加：没装信号处理碰不到，第 6 步加 SIGTERM 处理时一起加。
+- 1b 第一版评审出的问题（第一版没提交，改完一起提交成 9a9b99b）：
+  - `if (Frame_RxByte(buf[i]) != 0) on_frame(Frame_Get(), Frame_RxByte(buf[i]));`：同一个字节喂了两次。第二次时这帧已经收完、拆帧回到找帧头（frame_pos 清 0），这个字节被当杂字节丢掉，或者碰巧是 0xA5 被当成新帧头，两种都返回 0，所以 on_frame 拿到的长度永远是 0：成帧 0 B、状态 0 帧、角度全 0。`Frame_RxByte` 每调一次就喂一个字节，返回值只能存下来用，和 `if (getchar() != EOF) putchar(getchar());` 是同一种错。碰巧是 0xA5 时，下一帧帧头校验不过，`Frame_Resync` 把真帧头挪回来，不丢帧，所以除了长度是 0 没有别的症状。
+  - `uint8_t *data = &frame[7]` 把 const 丢了，GCC 默认就报 `-Wdiscarded-qualifiers`（不靠 -Wall），改成 `const uint8_t *`。`#include "string.h"` 改尖括号。
+  - 长度检查第一版就写对了：`frame_len >= FRAME_OVERHEAD + sizeof(PcLink_CarStatus_t)`，拷 `sizeof` 个字节。不查的话 data_len 短了也照拷 20 B，拷进来的是 CRC16 和 frame_buf 里以前长帧的残留（frame_buf 189 B，不越界、不报错，只是悄悄错）；拷的长度要是用 data_len，长了就写穿 last_status、盖掉后面的变量。拷多少由目的地大小定，长度检查只决定拷不拷。用 `>=` 和 C 板 `pc_link.c`、RM-Link `protocol.js` 一致（协议在末尾加字段时照样读对前 20 B）。
+  - 为什么拷进 last_status、不存 `Frame_Get()` 的指针（强转成结构体指针也一样）：一帧收完 frame.c 只把 frame_pos 清 0，下一个 0xA5 来时从头覆盖 frame_buf；print_stats 在两次 read 之间跑，那时 frame_buf 可能前半截是新帧、后半截是旧帧（1c 以后还可能是心跳），只有 `Frame_RxByte` 返回非 0 的那一刻是完整校验过的一帧。单线程，on_frame 和 print_stats 不会交错，last_status 不会读到一半（STM32 上中断里拆帧、主循环读才会，要关中断拷或者双缓冲）。
+- 1b WSL 上 pty 实测（python 开 pty 冒充 C 板，等 pi_bridge 配好 raw 再写，0.3 s；20 Hz 发 CAR_STATUS，yaw / pitch 每帧变 0.01°；打包先对上 PROTOCOL.md 的心跳向量）：第一版成帧 0 B、状态 0 帧；改完成帧 = 收、每秒 20 帧，打出的角度 = 这一秒最后一帧的。脚本一次性的，没进仓库。
+- 1b 上板（2026-12-08，9a9b99b）：板子上 0 警告；接 C 板跑 10 s 打 9 行，每行收 580 B、成帧 580 B、状态 20 帧，mode 0、flags 0x00（没收到控制帧，无力）；yaw 8 s 里从 68.72 慢慢涨到 68.88（约 0.02°/s），pitch 0.50~0.54。转 C 板核对角度方向还没做。
 
 ### 第 2 步：UDP 这半边——Pi ⇄ 电脑互发，量 Wi-Fi 延迟
 
