@@ -2,11 +2,11 @@
 
 > 记进度和注意事项。一步一个对话：开工前先看「当前进度」「开发流程」和这一步的条目；做完把结果记在这一步下面，再改「当前进度」。
 
-## 当前进度（2026-12-07）
+## 当前进度（2026-12-08）
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
-- 第 1 步（串口这半边）在做：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。agent 先写好了 CMake、`serial.h`、`main.c` 的参数和 `print_stats`；1a 等我写 `serial.c`、`now_ms()`、`run()`，写完之前编不过。
+- 第 1 步（串口这半边）在做：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。1a 做完：第一版跑通（287b962），按评审改完（0954811），每秒还是 580 B，串口挂断能打印退出（pty 上实测）。下一步 1b 接拆帧。
 
 ## 要做成什么样
 
@@ -140,7 +140,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
 - 文件：
   - `serial.h` / `serial.c`：`int serial_open(const char *dev, uint32_t baud)`，配成 raw、8N1、无流控，清掉打开前的旧字节；read 没数据时立刻返回（等数据靠 poll）。失败打印原因，返回 -1。第 2 步的 UDP 照这样另开 `udp.c` / `udp.h`。
-  - `main.c`：参数 → `serial_open` → `run(fd)`。`run` 就是主循环，只在串口出错时返回（打印原因，`main` 返回 1，第 6 步 systemd 按 on-failure 重启）。
+  - `main.c`：参数 → `serial_open` → `run(fd)`。`run` 就是主循环，只在串口出错或挂断时返回（打印原因，`main` 返回 1，第 6 步 systemd 按 on-failure 重启）。
   - `../ESP-NOW/main/frame.c`：不改，CMake 直接编。
 - 谁写：
   - 我写：`serial_open`、`now_ms()`、`run()`；1b 起 `on_frame()`；1c 起 `send_heartbeat()`。
@@ -153,8 +153,10 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
       now = now_ms()
       到点的先做：心跳（1c 起）、print_stats；做完 next = now + 周期
       poll(串口 POLLIN，超时 = 最近的定时点 - now)
-      poll 出错（EINTR 除外），或 revents 带 POLLERR / POLLHUP / POLLNVAL → 打印原因，返回
-      POLLIN → read 一块（256 B）→ rx_bytes += n → 逐字节喂 Frame_RxByte，返回非 0 就 on_frame(Frame_Get(), 帧长)
+      poll 出错 → 打印原因，返回（第 6 步装了信号处理以后，EINTR 要 continue）
+      revents 有任何一位（不只看 POLLIN）→ read 一块：
+          > 0 → rx_bytes += n → 逐字节喂 Frame_RxByte，返回非 0 就 on_frame(Frame_Get(), 帧长)
+          0 → 挂断，打印，返回；-1 且 EAGAIN → 这次没数据，跳过；其他 -1 → perror，返回
   ```
 
 - 定下来的细节：
@@ -175,6 +177,22 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - `cfmakeraw` 改了哪些位、没管哪些位，对照 8N1、无流控查一遍。
   - VMIN / VTIME 还是 `O_NONBLOCK`；选完以后 read 返回 0 是什么意思。
   - 波特率：板子上 glibc 2.39 实测，`cfsetspeed` 给 921600 或 `B921600` 都认（`B921600` = 4103）；`cfsetispeed` / `cfsetospeed` 只认 `B921600`，给 921600 返回 -1（EINVAL）。
+
+记录：
+
+- 1a 第一版（2026-12-08，287b962）：板子上 0 警告；跑 10 s 打出 9 行，每行正好 580 B（20 帧 × 29 B），C 板 → pi_bridge 通了。
+- 1a 第一版评审出的问题（0954811 改完，结果见下一条）：
+  - `run` 开头 `uint64_t wait = next_tick - now_ms()`：已经过了定时点时会减成负数。uint64 没有负数，绕成 2^64 − 1；塞进 poll 的 int 参数只留低 32 位，变成 −1；poll 的超时是负数就无限等。板子上实测 `(int)(uint64_t)(5 − 6)` = −1。有数据时 poll 会被叫醒，看不出来；C 板断电时就卡死。按设计改：每轮先读 now，先做到点的、`next = now + 周期`，再用同一个 now 算超时（`next += 周期` 卡住超过一个周期时还是会减成负数，所以两条要一起用）。
+  - read 返回 0 时 `perror` 打出 “read: Success”：errno 只在返回 −1 时才设，0 是挂断，要单独打印。
+  - 没处理 POLLERR / POLLHUP / POLLNVAL：这几位不用请求也会报，而且一直在；只来它们、不带 POLLIN 时，不读也不退出，循环空转。
+  - `serial_open`：没加 `O_NONBLOCK`（cfmakeraw 设 VMIN=1，read 没数据会一直等，和 serial.h 的约定不符）；`cfsetspeed` 的返回值没查（不认的波特率会悄悄沿用旧的）；`CSTOPB`、`CRTSCTS` 没清，`CLOCAL`、`CREAD` 没设（cfmakeraw 不管这几位，设置会从上一个打开它的程序继承）；没加 `O_NOCTTY`（第 6 步 systemd 下会被挂断的 SIGHUP 直接杀掉，而 systemd 把 SIGHUP 当正常退出，on-failure 不重启）。
+  - 小的：`#include <poll.h>` 用尖括号；buf 用 uint8_t（RISC-V 的 char 无符号、x86 有符号，`(char)0xA5 == 0xA5` 板子上是 1、WSL 上是 0，WSL 的 gcc 还报“比较永远为假”）；read 的返回值用 ssize_t 接；poll 返回 −1 且 errno 是 EINTR 时 continue（现在没装信号处理碰不到，第 6 步会碰到）。
+- 1a 按评审改完（2026-12-08，0954811）：
+  - 板子上 0 警告；921600 跑 10 s 还是 9 行、每行 580 B；给 92160 打出 `cfsetspeed: Invalid argument`、返回 1。
+  - 底下那段旧的 `next_tick += 1000` 删了，定时只在循环开头做一处。
+  - POLLERR / POLLHUP / POLLNVAL 没单独加判断：改成 revents 有任何一位就 read。串口出了这些事 read 返回 0 或 −1，落进 read 那几个分支；同时还有 POLLIN 时先把剩下的数据读完。O_NONBLOCK 以后 read 多出 −1 + EAGAIN（被别的进程先读走），跳过不退出。
+  - pty 上实测（python 开一对 pty）：主端关掉后从端被 hangup（内核 `tty_vhangup`，拔 USB 串口时 usb-serial 调的也是它），从端 revents = 0x19（POLLIN | POLLERR | POLLHUP），read 返回 0；从端关掉后主端 revents = 0x10（只有 POLLHUP），read 返回 −1、EIO，只看 POLLIN 的代码碰到这种就空转。pi_bridge 跑在 pty 从端上，关主端后 1 ms 打出“串口被挂断”、返回 1。1d 拔 CH340 时应该也是 0x19 + read 返回 0，到时实测。
+  - EINTR 没加：没装信号处理碰不到，第 6 步加 SIGTERM 处理时一起加。
 
 ### 第 2 步：UDP 这半边——Pi ⇄ 电脑互发，量 Wi-Fi 延迟
 
