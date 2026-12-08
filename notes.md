@@ -470,7 +470,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 - 要做的：RM-Link 多一种传输方式「UDP → Muse Pi」；Pi 上 `Pi_Bridge/` 的程序在 UDP 和 C 板 USART1（J30，经 CH340，921600）之间按帧透传，做的事和两块 ESP32 加起来一样。ESP-NOW 那条不动，C 板固件不改；J30 一次只接一样（车端 ESP32 或 Pi 的 CH340）。
 - 跨模块要记住：
   - Pi 不生成任何帧（不发控制帧、不替电脑续命、不发自己的心跳），断链靠 C 板 100 ms 超时进无力，和 ESP-NOW 那条一样。
-  - Pi_Bridge 直接 include `Shared/Link/pc_link.h`，拆帧打算直接编 `ESP-NOW/main/frame.c`（第 1 步定）。改这两个文件以后，Pi_Bridge 也要在板子上重编。
+  - Pi_Bridge 直接 include `Shared/Link/pc_link.h`，拆帧直接编 `ESP-NOW/main/frame.c`（第 1 步定了，CMake 已加）。改这两个文件以后，Pi_Bridge 也要在板子上重编。
   - RM-Link 的 UDP 放 Electron 主进程，只有桌面版有，网页版没有。
 - 开发流程：源码只在电脑上改，`git push` 到板子上的 `~/RM_Infantry` 编译运行。直接在 main 上做，不开分支：本机各个对话共用一个工作区，这里切了分支，别的对话的提交也会落到那个分支上。
 - 分步（0 流程和接线 → 1 串口半边 → 2 UDP 半边、量 Wi-Fi 延迟 → 3 接成桥 → 4 RM-Link → 5 联调和失控保护 → 6 上车）和板子的环境见 Pi_Bridge/notes.md。

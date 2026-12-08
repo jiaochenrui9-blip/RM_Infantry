@@ -6,7 +6,7 @@
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
-- 下一步：第 1 步（串口这半边）。开工前我先说打算怎么写（文件怎么拆、主循环怎么安排）。
+- 第 1 步（串口这半边）在做：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。agent 先写好了 CMake、`serial.h`、`main.c` 的参数和 `print_stats`；1a 等我写 `serial.c`、`now_ms()`、`run()`，写完之前编不过。
 
 ## 要做成什么样
 
@@ -47,7 +47,11 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 源码只在电脑上的 `C:\Project\RM_Infantry` 改；板子上的 `~/RM_Infantry` 只用来编译、运行，不在上面改。和烧 STM32 一样：电脑上改完，“推”到板子上跑。
 
 - 不在板子上（SSH FS）直接改：两份会对不上；SSH FS 新建的文件是 CRLF。走 git 推过去，板子上检出的是 LF（电脑 `core.autocrlf=true`，仓库里存的是 LF）。
-- Windows 上的编辑器找不到 `termios.h`、`sys/socket.h`、`poll.h`，会报红线；以板子上 `cmake --build` 的输出为准。
+- 在 CLion 里写（打开 `Pi_Bridge` 目录），工具链用 WSL：
+  - CLion 默认工具链的 C 编译器是 PATH 里的 `arm-none-eabi-gcc`，拿它编 Linux 程序，CMake 的编译器检查都过不了（“is not able to compile a simple test program”），整个工程加载失败，到处是红线。
+  - 设置 → 构建、执行、部署 → 工具链，`+` 加 WSL（Ubuntu 26.04，gcc 15.2、cmake 4.2.3、make、gdb 都装了）。不要把它挪到第一个：STM32 工程用的是排第一的默认工具链。再到「CMake」里把 Debug 配置的工具链选成 WSL。CMake 报缓存是别的编译器 / 别的路径建的，就点「工具 → CMake → 重置缓存并重新加载项目」。
+  - WSL 里只用来看代码、编一下看报错（Ctrl+F9 编的是 x86 程序，不拿来跑），结果以板子上的 `cmake --build` 和运行为准。两边 glibc 不一样：WSL 是 2.43，`B921600` 就等于 921600，`cfsetospeed(921600)` 也成功；板子是 2.39，`B921600` = 4103，`cfsetospeed(921600)` 返回 -1（EINVAL）。gcc 也不一样（WSL 15 默认 gnu23，板子 13 默认 gnu17），CMake 里定成 C17。
+- 写完的代码要提交、`git push -f board HEAD:main` 以后才会出现在板子上（见下面「每次改完」）。
 - 直接在 main 上做，不开分支（原来定的 `pi-bridge` 分支不用了）：本机各个对话共用这一个工作区，这里切到别的分支，别的对话开工时也在那个分支上，提交会落到那里。Pi_Bridge 是新目录，别的工程都不编它，没验收的代码放 main 上不影响别人，验没验收看这份笔记。别的对话推 GitHub（origin）时 Pi_Bridge 会一起上去。
 
 第 0 步搭好的（换电脑、板子重刷系统时照这个重搭）：
@@ -119,8 +123,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 不接 Wi-Fi、不接 RM-Link，只用 Pi 和 C 板，验证 921600 下两个方向都通，把 poll 主循环搭起来。
 
 - `serial_open(dev, baud)`：沿用 gimbal_comm 的写法（open + `cfmakeraw` + `tcsetattr` + `tcflush`），波特率从参数来（921600 → `B921600`）。读之前 poll 已经说有数据了，VMIN / VTIME 该怎么设要想一下。
-- 拆帧，开工前先定用哪份：
-  - 推荐直接编 `ESP-NOW/main/frame.c`：`Frame_RxByte` 收齐一帧返回帧长、`Frame_Get` 取帧、`Frame_Pack` 打包，只依赖 `string.h`。ESP32 桥就用它，规则和 C 板 `pc_link.c` 一样，电脑上对过 PROTOCOL.md 的向量，也和旧版喂过几亿字节的随机流。Pi 做的事和 ESP32 桥一样，拆帧只存一份。“不看参考重写拆帧”另外当练习做，不进仓库。
+- 拆帧直接编 `ESP-NOW/main/frame.c`（定了，CMake 已加）：`Frame_RxByte` 收齐一帧返回帧长、`Frame_Get` 取帧、`Frame_Pack` 打包，只依赖 `string.h`。ESP32 桥就用它，规则和 C 板 `pc_link.c` 一样，电脑上对过 PROTOCOL.md 的向量，也和旧版喂过几亿字节的随机流。Pi 做的事和 ESP32 桥一样，拆帧只存一份。“不看参考重写拆帧”另外当练习做，不进仓库。板子的 gcc 13.2 加 `-Wall -Wextra` 编它 0 警告。
   - frame.c 的状态是 static 全局，只能拆一路字节流。这里只有串口要拆（UDP 那边一个包就是一帧），够用。
 - 主循环：`poll` 等串口 fd，超时算到下一个定时点（`clock_gettime(CLOCK_MONOTONIC)`，相当于 STM32 的 `HAL_GetTick`）。
   - 每 200 ms 打包一个心跳（`PC_LINK_CMD_HEARTBEAT`，src 0）写串口；收到 src 2 的心跳算往返时间。
@@ -132,6 +135,46 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - 可选：发 ESTOP active=1 → 收到 0x0407 ACK，CAR_STATUS 的 flags 带 ESTOP；再发 active=0 解开。
   - 拔 CH340、C 板断电时 poll / read 返回什么、程序怎么表现，记下来。
 - 学的：termios 的波特率常量、poll、单调时钟、`write` 没写完（返回值小于长度）、小端 + packed 结构体 memcpy。
+
+架构和分步（2026-12-07 定）：
+
+- 文件：
+  - `serial.h` / `serial.c`：`int serial_open(const char *dev, uint32_t baud)`，配成 raw、8N1、无流控，清掉打开前的旧字节；read 没数据时立刻返回（等数据靠 poll）。失败打印原因，返回 -1。第 2 步的 UDP 照这样另开 `udp.c` / `udp.h`。
+  - `main.c`：参数 → `serial_open` → `run(fd)`。`run` 就是主循环，只在串口出错时返回（打印原因，`main` 返回 1，第 6 步 systemd 按 on-failure 重启）。
+  - `../ESP-NOW/main/frame.c`：不改，CMake 直接编。
+- 谁写：
+  - 我写：`serial_open`、`now_ms()`、`run()`；1b 起 `on_frame()`；1c 起 `send_heartbeat()`。
+  - agent 写：CMake、`main()` 的参数、`print_stats()`（打一行、计数清零），每一小步要打的东西由它加。
+- `run(fd)` 的安排：
+
+  ```
+  next_print = now + 1 s            （1c 起加 next_hb = now + 200 ms）
+  循环：
+      now = now_ms()
+      到点的先做：心跳（1c 起）、print_stats；做完 next = now + 周期
+      poll(串口 POLLIN，超时 = 最近的定时点 - now)
+      poll 出错（EINTR 除外），或 revents 带 POLLERR / POLLHUP / POLLNVAL → 打印原因，返回
+      POLLIN → read 一块（256 B）→ rx_bytes += n → 逐字节喂 Frame_RxByte，返回非 0 就 on_frame(Frame_Get(), 帧长)
+  ```
+
+- 定下来的细节：
+  - 时间只有一个 `now_ms()`（`CLOCK_MONOTONIC`，uint64 ms），定时、往返都用它。
+  - 下一次 = now + 周期（同 STM32 上的 `last = now`）：每次晚一点点，会慢慢往后漂，这一步无所谓；好处是卡住一阵以后不会连着补发。
+  - 先做到点的定时、再算超时：这时两个定时点都在 now 之后，`next - now` 不会减成负数（uint64 减成负数是一个很大的数）。
+  - 超时直接用 `next - now`：`now_ms()` 是向下取整的，poll 至少睡够超时才返回，醒来再读时钟一定 ≥ next，不会在到点前醒、接着以超时 0 空转。
+  - 心跳的 timestamp 填 ms（`(uint32_t)now_ms()`），和协议的字段名、RM-Link、C 板的 tick 一样；u32 的 ms 49.7 天回绕一次，无符号相减照样对。往返只有一两 ms，单次读数只有整数（真值 1.6 ms 读成 1 或 2），但发心跳的时刻落在 1 ms 里哪个位置是随机的，读成 1、2 的比例正好是 4 : 6，平均下来还是 1.6，所以看平均值（记 1 分钟的平均），min / max 只有整数。RM-Link 的往返也是整数 ms（`performance.now()` 截成整数，平滑后显示整数）。原来打算填 µs 是想看清亚毫秒的抖动，这一步用不着；真要看再换，C 板只把这 4 个字节原样拷回来，填什么都行。
+  - `Frame_Get()` 拿到的帧，下次调 `Frame_RxByte` 之前有效：`on_frame` 在喂下一个字节之前处理完。
+  - 计数用几个 static 变量，不建结构体（只有一份，也不跨模块）。
+  - `main` 里把 stdout 设成行缓冲：`ssh k1 "…"` 跑时 stdout 是管道、全缓冲，被 timeout 杀掉时没写出去的就丢了。
+- 分步，每一小步跑通再加下一步：
+  - 1a 串口 + poll 骨架：`serial_open`、`now_ms`、`run`（只有 1 s 定时，数 `rx_bytes`）。验：约 580 B/s（只有 CAR_STATUS，20 × 29）。
+  - 1b 接拆帧：`on_frame` 按 cmd 分，CAR_STATUS 拷进 `last_status`；每秒那行加成帧字节、CAR_STATUS 帧数、mode / flags / yaw / pitch。验：20 帧/s，成帧字节 ≈ 收到的字节（每秒窗口边上差一帧正常）；转 C 板，角度跟着变。
+  - 1c 心跳：200 ms 定时 `send_heartbeat`（`write` 返回值小于帧长就打一行，不补写），src 2 的心跳算往返；每秒那行加心跳帧数、往返 min / max（整数 ms）和平均（一位小数）。验：5 帧/s、655 B/s；跑 1 分钟，往返的平均记下来。
+  - 1d 实测：拔 CH340、C 板断电，记 revents 和 read 的返回值。可选：stdin 也加进 poll，敲键发 ESTOP / 解除（顺便练 poll 等两个 fd，第 2 步要用）。
+- 写 `serial_open` 时要自己想的：
+  - `cfmakeraw` 改了哪些位、没管哪些位，对照 8N1、无流控查一遍。
+  - VMIN / VTIME 还是 `O_NONBLOCK`；选完以后 read 返回 0 是什么意思。
+  - 波特率：板子上 glibc 2.39 实测，`cfsetspeed` 给 921600 或 `B921600` 都认（`B921600` = 4103）；`cfsetispeed` / `cfsetospeed` 只认 `B921600`，给 921600 返回 -1（EINVAL）。
 
 ### 第 2 步：UDP 这半边——Pi ⇄ 电脑互发，量 Wi-Fi 延迟
 
