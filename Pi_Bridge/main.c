@@ -78,18 +78,16 @@ static void on_frame(const uint8_t *frame,uint16_t frame_len)
     }
 }
 
-static void PcLink_SendHeartbeat(int fd)
+/* 只为单独测串口：Pi 自己发心跳（src 0），C 板回 src 2 的，on_frame 里算往返。接成桥以后不能留：
+   C 板也会回这一份，转给电脑后，电脑拿 Pi 的时间戳和自己的时钟相减，往返就乱了 */
+static void send_heartbeat(int fd)
 {
-    if (fd < 0)
-    {
-        return;
-    }
-    uint8_t buf[FRAME_MAX_DATA_LEN];
-    PcLink_Heartbeat_t heartbeat_t = {.timestamp_ms =(uint32_t)now_ms(),.src = PC_LINK_SRC_PC,.state = PC_LINK_STATE_NORMAL};
-    uint8_t heartbeat[sizeof(heartbeat_t)];
-    memcpy(heartbeat, &heartbeat_t, sizeof(heartbeat_t));
-    uint16_t len = Frame_Pack(buf, PC_LINK_CMD_HEARTBEAT,heartbeat, sizeof(heartbeat_t));
+    PcLink_Heartbeat_t hb = {.timestamp_ms = (uint32_t)now_ms(), .src = PC_LINK_SRC_PC, .state = PC_LINK_STATE_NORMAL};
+    uint8_t buf[FRAME_OVERHEAD + sizeof(PcLink_Heartbeat_t)];   /* Frame_Pack 要 data 长度 + FRAME_OVERHEAD */
+    uint16_t len = Frame_Pack(buf, PC_LINK_CMD_HEARTBEAT, &hb, sizeof(hb));
     ssize_t n = write(fd, buf, len);
+
+    /* 没写完只打一行、不补写：下个周期还会发 */
     if (n < 0)
     {
         perror("write");
@@ -98,7 +96,6 @@ static void PcLink_SendHeartbeat(int fd)
     {
         fprintf(stderr, "write: 只写了 %zd/%u 字节\n", n, len);
     }
-
 }
 
 /* 1 s 定时到点时调。mode、flags、角度是最新一帧的；这一秒一帧都没收到时还是以前那帧的，看帧数判断。
@@ -145,10 +142,10 @@ static void run(int fd)
         }
         if (now >= next_send)
         {
-            PcLink_SendHeartbeat(fd);
+            send_heartbeat(fd);
             next_send = now + 100;
         }
-        /* next_wait 是 poll 的超时，取两个定时的最小值，保证每个定时都能准时处理 */
+        /* next_wait 是两个定时点里近的那个（是时刻，不是时长），poll 最多睡到它，哪个定时都不会晚 */
         uint64_t next_wait = next_print < next_send ? next_print : next_send;
         /* 超时返回 0，这时 revents 也是 0，下面什么都不做，回到开头处理定时 */
         int ret = poll(&pfd, 1, (int)(next_wait - now));
