@@ -3,18 +3,49 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include "serial.h"
+#include "pc_link.h"
+#include "frame.h"
 
 /* 每秒一行的计数，print_stats 打完清零 */
 static uint32_t rx_bytes;       /* 这一秒从串口读到的字节数 */
+static uint32_t frame_bytes;    /* 这一秒拆出来的帧（两个 CRC 都对）的字节数之和 */
+static uint32_t status_frames;  /* 这一秒拆出来的 CAR_STATUS 帧数 */
 
-/* 1 s 定时到点时调 */
+static PcLink_CarStatus_t last_status;  /* 最新一帧 CAR_STATUS 的 data */
+
+static void on_frame(const uint8_t *frame,uint16_t frame_len)
+{
+    uint16_t cmd = (uint16_t)(frame[5] | ((uint16_t)frame[6] << 8));
+    const uint8_t *data = &frame[7];
+    frame_bytes += (uint32_t)frame_len;
+
+    switch (cmd)
+    {
+        case PC_LINK_CMD_CAR_STATUS:
+            if (frame_len >= (FRAME_OVERHEAD + sizeof(PcLink_CarStatus_t)))
+            {
+                status_frames++;
+                memcpy(&last_status, data, sizeof(PcLink_CarStatus_t));
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+/* 1 s 定时到点时调。mode、flags、角度是最新一帧的；这一秒一帧都没收到时还是以前那帧的，看帧数判断 */
 static void print_stats(void)
 {
-    printf("收 %4u B\n", rx_bytes);
+    printf("收 %4u B  成帧 %4u B  状态 %2u 帧  mode %u  flags 0x%02X  yaw %7.2f  pitch %7.2f\n",
+           rx_bytes, frame_bytes, status_frames, last_status.mode, last_status.flags,
+           last_status.gimbal_yaw / 100.0, last_status.gimbal_pitch / 100.0);
     rx_bytes = 0U;
+    frame_bytes = 0U;
+    status_frames = 0U;
 }
 
 static uint64_t now_ms(void)
@@ -57,6 +88,15 @@ static void run(int fd)
             if (n > 0)
             {
                 rx_bytes += (uint32_t)n;
+                for (ssize_t i = 0; i < n; i++)
+                {
+                    /* Frame_RxByte 每调一次就往拆帧里喂一个字节，返回值要存下来用，不能再调一次去取 */
+                    uint16_t len = Frame_RxByte(buf[i]);
+                    if (len != 0U)
+                    {
+                        on_frame(Frame_Get(), len);
+                    }
+                }
             }
             else if (n == 0)
             {
