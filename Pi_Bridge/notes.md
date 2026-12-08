@@ -17,7 +17,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 新加：        RM-Link ═UDP（手机热点 Wi-Fi）═ Muse Pi 上的 pi_bridge ─CH340 921600─ C 板 USART1
 ```
 
-- RM-Link 的「传输方式」下拉框加一项「UDP → Muse Pi」，填主机名（默认 `k1.local`）和端口；「串口 → ESP32 发射端」「模拟车」不动。
+- RM-Link 的「传输方式」下拉框加一项「UDP → Muse Pi」，填主机名（默认短名 `k1`，不用 `k1.local`，见「开发流程」）和端口；「串口 → ESP32 发射端」「模拟车」不动。
 - C 板固件不改。两种桥到 C 板都是 J30（外壳丝印 UART2，即 USART1）这一个口、同样的帧，一次只能接一样：车端 ESP32，或者 Pi 的 CH340。
 - pi_bridge 做的事就是两块 ESP32 加起来做的事（见 ESP-NOW/notes.md「做法」）：
   - UDP → 串口：一个 UDP 包就是一整帧，原样写串口，记下发包的地址。
@@ -56,15 +56,20 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
 第 0 步搭好的（换电脑、板子重刷系统时照这个重搭）：
 
-- 电脑 `~/.ssh/config` 加别名。板子 IP 是手机热点 DHCP 分的（`ip addr` 里带 `dynamic`），会变，所以用 mDNS 名：
+- 电脑 `~/.ssh/config` 加别名。板子 IP 是手机热点 DHCP 分的（`ip addr` 里带 `dynamic`），会变，所以用名字不用 IP；名字用短名 `k1`，不用 `k1.local`（原因见下）：
 
   ```
   Host k1
-    HostName k1.local
+    HostName k1
+    HostKeyAlias k1.local
     User feixue
   ```
 
-  新主机名第一次连要认主机密钥，agent 的 BatchMode 答不了这个提示，所以第一次我自己在 PowerShell 里 `ssh k1` 连一次，指纹对上 `SHA256:xRq1Kz6mB4h33TnhSATwddwN218klBhlj5SLMCbe/rw` 输 yes（已经认过）。PowerShell 用的是 Windows 的 OpenSSH，git 推送用的是 Git 自带的 ssh，两个读同一份 `C:\Users\Lenovo\.ssh\config` 和 `known_hosts`，认一次两边都能用。
+  主机密钥按 `k1.local` 记着：第一次连要认主机密钥，agent 的 BatchMode 答不了这个提示，所以第一次我自己在 PowerShell 里 `ssh k1` 连了一次（那时 HostName 还是 k1.local），指纹对上 `SHA256:xRq1Kz6mB4h33TnhSATwddwN218klBhlj5SLMCbe/rw` 输 yes。`HostKeyAlias k1.local` 让短名也按这条核对，不用再认一次。PowerShell 用的是 Windows 的 OpenSSH，git 推送用的是 Git 自带的 ssh，两个读同一份 `C:\Users\Lenovo\.ssh\config` 和 `known_hosts`，认一次两边都能用。
+
+  为什么用短名（2026-12-08 实测）：HostName 写 `k1.local` 时，`ssh k1` 每次 33~34 s 才连上（两个 ssh 一样），时间全花在解析上。Windows 先问 DNS，手机热点的 DNS（10.224.43.153）不回答 k1.local，问一次 11 s 超时，等完才走 mDNS；代理网卡 Bettbox 的 DNS（198.18.0.1）0.3 s 就回“不存在”，不是它拖的。在 PowerShell 里敲 `ssh -t k1 …` 前 30 多秒什么都不显示，看着像卡死。不带点的短名 Windows 不去等 DNS，直接在局域网里问：解析第一次 2.7 s，之后有缓存。改成短名以后 `ssh k1` 第一次 3.3 s、之后 0.6 s 左右，`git ls-remote board` 0.65 s，和直接用 IP 一样。
+
+  板子上不写死 IP：热点的网段是手机定的（10.224.43.0/24，手机自己是 .153），换了网段，写死 IP 的板子就上不了网，只能接屏幕或网线去改；DHCP 下 12-07、12-08 两天都是 10.224.43.12。急用时也可以 `ssh 10.224.43.12`（config 里有这个 Host，known_hosts 里也有）。
 - 板子上建空仓库，允许推送时直接更新工作区：
 
   ```
@@ -107,7 +112,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
 记录（2026-12-07）：
 
-- 电脑 `~/.ssh/config` 加了 `Host k1`（`ssh -G k1` 解析出 k1.local / feixue）；`git remote add board k1:RM_Infantry`。
+- 电脑 `~/.ssh/config` 加了 `Host k1`（`ssh -G k1` 解析出 k1.local / feixue；12-08 改成短名 k1，见「开发流程」）；`git remote add board k1:RM_Infantry`。
 - 板子上 `git init -b main ~/RM_Infantry`、`receive.denyCurrentBranch updateInstead`。板子没装 ninja，有 make，CMake 用 Unix Makefiles。
 - 第一次推送：k1.local 的主机密钥还没认，先走旧 IP：`git push 10.224.43.12:RM_Infantry HEAD:main`，约 52 MB、13 s。往空仓库推也直接检出了工作区，不用 `reset --hard`；板子 HEAD 和电脑一样，`git status` 干净，文件是 LF。
 - 编译：0 警告（`build/CMakeFiles/pi_bridge.dir/flags.make` 里确认是 `-Wall -Wextra`、`-I…/Shared/Link`），`pc_link.h` 在板子的 gcc 13.2 上直接能编；运行打出 `pi_bridge: PC_LINK_TIMEOUT_MS = 100`。编完板子 `git status` 还是干净的（`build/` 被忽略），以后推送不会因为编译产物被拒。
@@ -164,6 +169,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - 下一次 = now + 周期（同 STM32 上的 `last = now`）：每次晚一点点，会慢慢往后漂，这一步无所谓；好处是卡住一阵以后不会连着补发。
   - 先做到点的定时、再算超时：这时两个定时点都在 now 之后，`next - now` 不会减成负数（uint64 减成负数是一个很大的数）。
   - 超时直接用 `next - now`：`now_ms()` 是向下取整的，poll 至少睡够超时才返回，醒来再读时钟一定 ≥ next，不会在到点前醒、接着以超时 0 空转。
+  - 没数据时，能把循环叫回开头去判断定时的只有 poll 的超时：写成 −1，C 板断电以后就再也不打印；写成 0，循环空转，占满一个核。pty 上不写数据跑 3.5 s 实测：`next - now` 打 3 行、CPU 0.00 s；−1 打 0 行；0 打 3 行、CPU 3.50 s。
   - 心跳的 timestamp 填 ms（`(uint32_t)now_ms()`），和协议的字段名、RM-Link、C 板的 tick 一样；u32 的 ms 49.7 天回绕一次，无符号相减照样对。往返只有一两 ms，单次读数只有整数（真值 1.6 ms 读成 1 或 2），但发心跳的时刻落在 1 ms 里哪个位置是随机的，读成 1、2 的比例正好是 4 : 6，平均下来还是 1.6，所以看平均值（记 1 分钟的平均），min / max 只有整数。RM-Link 的往返也是整数 ms（`performance.now()` 截成整数，平滑后显示整数）。原来打算填 µs 是想看清亚毫秒的抖动，这一步用不着；真要看再换，C 板只把这 4 个字节原样拷回来，填什么都行。
   - `Frame_Get()` 拿到的帧，下次调 `Frame_RxByte` 之前有效：`on_frame` 在喂下一个字节之前处理完。
   - 计数用几个 static 变量，不建结构体（只有一份，也不跨模块）。
@@ -199,7 +205,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 串口那半边不动，主循环里加一个 UDP socket。先单独把 Wi-Fi 这一段量清楚：会不会丢包、延迟会不会偶尔超过 100 ms（C 板的超时）。
 
 - Pi：`socket(AF_INET, SOCK_DGRAM)`，`bind` 固定端口（这一步定端口号，RM-Link 的默认值跟它一样），加进 poll；收到包记下对方地址（`recvfrom` 填的 `sockaddr_in`），原样回过去。回环只是这一步临时用，第 3 步换成转发。
-- 电脑：`tools/udp_probe.py`（agent 可以直接写）：50 Hz 发带序号、时间戳的包，收回环，统计丢包、往返时间中位数 / 最大值、超过 50 ms 和 100 ms 的次数。主机名默认 `k1.local`。
+- 电脑：`tools/udp_probe.py`（agent 可以直接写）：50 Hz 发带序号、时间戳的包，收回环，统计丢包、往返时间中位数 / 最大值、超过 50 ms 和 100 ms 的次数。主机名默认短名 `k1`（`k1.local` 在手机热点下要解析 30 多秒，见「开发流程」）。
 - 先用现在的设置跑 1 分钟以上，记结果。板子的 NetworkManager 开着 Wi-Fi 省电（`/etc/NetworkManager/conf.d/default-wifi-powersave-on.conf`：`wifi.powersave = 3`），网卡驱动是 Realtek `8852bs`，省电实际生不生效不知道。有尖峰就关掉省电再测一次（要 sudo，我自己敲）：
 
   ```
@@ -208,7 +214,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   ```
 
   只改这个热点的连接配置。第二条会让 Wi-Fi 重连，SSH 会断一下。
-- 收不到回包时先查：Windows 防火墙（第一次可能弹提示；热点多半被认成“公用网络”，要允许公用）；电脑上的代理（Bettbox）开着 TUN 的话先关掉试一次；`k1.local` 解析不了就先用 IP。
+- 收不到回包时先查：Windows 防火墙（第一次可能弹提示；热点多半被认成“公用网络”，要允许公用）；电脑上的代理（Bettbox）开着 TUN 的话先关掉试一次；`k1` 解析不了就先用 IP。
 - 学的：`socket` / `bind` / `recvfrom` / `sendto`、`sockaddr_in`、`htons` 字节序、UDP 的包边界（一次 `recvfrom` 拿一个包）。
 - 验收：1 分钟约 3000 个包，丢包是 0 或接近 0；往返时间的中位数、最大值记在这里；定下要不要关省电。
 
@@ -230,7 +236,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
 RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent 可以写，我审。
 
-- `electron/main.js`：主进程用 `dgram` 开 UDP。连接时主机名只解析一次（`dns.lookup` 走系统解析，电脑上 `ping k1.local` 能通），之后直接发 IP，不要每个包都解析。收到的包经 `webContents.send` 给页面。
+- `electron/main.js`：主进程用 `dgram` 开 UDP。连接时主机名只解析一次（`dns.lookup` 走系统解析），之后直接发 IP，不要每个包都解析。主机名填短名 `k1`：手机热点下 `k1.local` 要解析 30 多秒，`k1` 第一次 2.7 s（见「开发流程」），连接时界面上要显示在解析。收到的包经 `webContents.send` 给页面。
 - `electron/preload.js`（新文件）：`contextBridge` 暴露 open / send / close / 收包回调。窗口开着 `sandbox: true`，preload 拿不到 dgram 这类 Node 模块，只能用 `contextBridge`、`ipcRenderer`，所以 UDP 只能放主进程。`package.json` 的 `build.files` 是逐个列的，要把 preload.js 加上，不然打出来的 exe 里没有。
 - `js/transport.js`：加 `UdpTransport`，接口和 `SerialTransport` 一样（`connect` / `disconnect` / `write` / `onData` / `onClose` / `isOpen` / `name`），`supported()` 看 preload 暴露的对象在不在。收到的字节照样喂 `L.Parser`，`app.js` 的收发逻辑不改。
 - `index.html` / `app.js`：下拉框加 `udp`，加主机、端口两个输入框，存进 cfg；网页版里这一项禁用（和不支持 Web Serial 时禁用串口一样）。
@@ -265,7 +271,7 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 ## 环境和硬件
 
 - 板子：Muse Pi Pro（K1，riscv64，8 核，8 GB），Bianbu 2.3.5（Ubuntu 24.04 底子）；gcc 13.2.0、cmake 3.28.3、git 2.43.0，装了 gdb、strace。
-- Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑能解析 `k1.local`。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
+- Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑用短名 `k1` 解析（`k1.local` 在手机热点下每次要 30 多秒，见「开发流程」）。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
 - 网络：板子和电脑都连手机热点「vivo X200s」，IP 是 DHCP 分的（2026-12-07 板子 10.224.43.12，电脑 10.224.43.96）。板子上没装 ufw。
 - CH340（1a86:7523，ch341 驱动）→ `/dev/ttyUSB0`。
 - C 板这一路：USART1（PA9 TX / PB7 RX），J30 4-pin，921600 8N1，DMA 接收、主循环读 NDTR。100 ms 收不到控制帧整车无力；急停锁存，只有急停帧 active=0 能解；只回 src 0 的心跳；不开上位机也每 50 ms 发 CAR_STATUS。
