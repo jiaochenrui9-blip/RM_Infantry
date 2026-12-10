@@ -5,7 +5,10 @@ project(pi_bridge C)
 set(CMAKE_C_STANDARD 17)
 
 # 拆帧、打包直接编 ESP32 桥那份（规则和 C 板 pc_link.c 一样），拆帧只存一份
-add_executable(pi_bridge main.c serial.c ../ESP-NOW/main/frame.c)
+add_executable(pi_bridge main.c serial.c ../ESP-NOW/main/frame.c
+    udp.c
+    udp.h
+)
 
 # 命令码和 data 布局和 C 板共用一份：Shared/Link/pc_link.h（只依赖 stdint.h）
 target_include_directories(pi_bridge PRIVATE

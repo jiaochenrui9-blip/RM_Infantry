@@ -7,14 +7,19 @@
 #include <time.h>
 #include <unistd.h>
 #include "serial.h"
+#include "udp.h"
 #include "pc_link.h"
 #include "frame.h"
+#include <arpa/inet.h>
+#include <sys/socket.h>
 
 /* 每秒一行的计数，print_stats 打完清零 */
 static uint32_t rx_bytes;       /* 这一秒从串口读到的字节数 */
 static uint32_t frame_bytes;    /* 这一秒拆出来的帧（两个 CRC 都对）的字节数之和 */
 static uint32_t status_frames;  /* 这一秒拆出来的 CAR_STATUS 帧数 */
 static uint32_t hb_frames;      /* 这一秒拆出来的 C 板心跳回复（src 2）帧数，一帧算一次往返，所以也是往返的样本数 */
+static uint32_t udp_rx_pkts;    /* 这一秒 recvfrom 收到的 UDP 包数 */
+static uint32_t udp_tx_pkts;    /* 这一秒 sendto 发出去的 UDP 包数（只算成功的） */
 /* 这一秒心跳往返时间（ms）的最小、最大、总和，hb_frames 为 0 时没意义。
    最小值清成 UINT32_MAX，第一个样本一定比它小，on_frame 里不用单独处理第一个 */
 static uint32_t rtt_min_ms = UINT32_MAX;
@@ -102,9 +107,10 @@ static void send_heartbeat(int fd)
    往返放在行尾：这一秒没收到心跳回复时只打 --，前面各列不错位 */
 static void print_stats(void)
 {
-    printf("收 %4u B  成帧 %4u B  状态 %2u 帧  心跳 %u 帧  mode %u  flags 0x%02X  yaw %7.2f  pitch %7.2f",
+    printf("收 %4u B  成帧 %4u B  状态 %2u 帧  心跳 %u 帧  mode %u  flags 0x%02X  yaw %7.2f  pitch %7.2f"
+           "  UDP 收 %3u 发 %3u 包",
            rx_bytes, frame_bytes, status_frames, hb_frames, last_status.mode, last_status.flags,
-           last_status.gimbal_yaw / 100.0, last_status.gimbal_pitch / 100.0);
+           last_status.gimbal_yaw / 100.0, last_status.gimbal_pitch / 100.0, udp_rx_pkts, udp_tx_pkts);
     if (hb_frames > 0U)
     {
         printf("  往返 %u~%u ms 平均 %.1f\n", rtt_min_ms, rtt_max_ms, (double)rtt_sum_ms / hb_frames);
@@ -117,17 +123,19 @@ static void print_stats(void)
     frame_bytes = 0U;
     status_frames = 0U;
     hb_frames = 0U;
+    udp_rx_pkts = 0U;
+    udp_tx_pkts = 0U;
     rtt_min_ms = UINT32_MAX;
     rtt_max_ms = 0U;
     rtt_sum_ms = 0U;
 }
 
-static void run(int fd)
+static void run(int serial_fd, int udp_fd)
 {
     uint64_t next_print = now_ms() + 1000;
     uint64_t next_send = now_ms() + 100;
-    struct pollfd pfd = { .fd = fd, .events = POLLIN };
-    uint8_t buf[100];
+    struct pollfd pfd[2] = {{ .fd = serial_fd, .events = POLLIN },
+                            { .fd = udp_fd,    .events = POLLIN }};
 
     while (1)
     {
@@ -142,13 +150,13 @@ static void run(int fd)
         }
         if (now >= next_send)
         {
-            send_heartbeat(fd);
+            send_heartbeat(serial_fd);
             next_send = now + 100;
         }
         /* next_wait 是两个定时点里近的那个（是时刻，不是时长），poll 最多睡到它，哪个定时都不会晚 */
         uint64_t next_wait = next_print < next_send ? next_print : next_send;
         /* 超时返回 0，这时 revents 也是 0，下面什么都不做，回到开头处理定时 */
-        int ret = poll(&pfd, 1, (int)(next_wait - now));
+        int ret = poll(pfd, 2, (int)(next_wait - now));
         if (ret < 0)
         {
             perror("poll");
@@ -156,18 +164,19 @@ static void run(int fd)
         }
         /* revents 有任何一位就去 read，不只看 POLLIN。POLLERR、POLLHUP、POLLNVAL 不请求也会报，条件不消失就一直报；
            只看 POLLIN 的话，只来这几位时既不读也不退出，poll 每次立刻返回，循环空转。串口出了这些事，read 会返回 0 或 -1 */
-        if (pfd.revents != 0)
+        if (pfd[0].revents != 0)
         {
             /* 非阻塞 read 的返回值：>0 读到数据；0 是挂断（拔 CH340 就是这样），不是出错，errno 没设，不能用 perror；
                -1 且 errno 是 EAGAIN 是这次没数据（比如被别的进程先读走了），不算错，回去接着等；其他 -1 才是真出错 */
-            ssize_t n = read(fd, buf, sizeof(buf));
+            uint8_t uart_buf[100];
+            ssize_t n = read(serial_fd, uart_buf, sizeof(uart_buf));
             if (n > 0)
             {
                 rx_bytes += (uint32_t)n;
                 for (ssize_t i = 0; i < n; i++)
                 {
                     /* Frame_RxByte 每调一次就往拆帧里喂一个字节，返回值要存下来用，不能再调一次去取 */
-                    uint16_t len = Frame_RxByte(buf[i]);
+                    uint16_t len = Frame_RxByte(uart_buf[i]);
                     if (len != 0U)
                     {
                         on_frame(Frame_Get(), len);
@@ -185,22 +194,49 @@ static void run(int fd)
                 break;
             }
         }
+
+        if (pfd[1].revents != 0)
+        {
+            unsigned char udp_buf[200];
+            struct sockaddr_in peer;                  // recvfrom 填：谁发来的
+            socklen_t plen = sizeof (peer);
+            ssize_t a = recvfrom(udp_fd, udp_buf, sizeof (udp_buf), 0, (struct sockaddr *)&peer, &plen);
+            if (a < 0)
+            {
+                perror("recvfrom");
+                break;
+            }
+            udp_rx_pkts++;
+
+            ssize_t b = sendto(udp_fd, udp_buf, a, 0, (struct sockaddr *)&peer, plen);   // 原样回给寄件人
+            if (b < 0)
+            {
+                perror("sendto");
+            }
+            else if (b != a)
+            {
+                fprintf(stderr, "sendto: 只发了 %zd/%zd 字节\n", b, a);
+            }
+            udp_tx_pkts++;
+        }
     }
 }
 
 int main(int argc, char **argv)
 {
     unsigned long baud;
+    unsigned long port;
     char *end;
-    int fd;
+    int serial_fd;
+    int udp_fd;
 
     /* stdout 接的是管道（ssh k1 "命令" 这样不带 -t 跑，或者重定向到文件）时是全缓冲，攒满一个缓冲区才真正写出去；
        被 timeout 用 SIGTERM 杀掉时，还没写出去的就丢了。改成行缓冲，打完一行就写出去 */
     setvbuf(stdout, NULL, _IOLBF, 0);
 
-    if (argc != 3)
+    if (argc != 4)
     {
-        fprintf(stderr, "用法：%s <串口> <波特率>，例如 %s /dev/ttyUSB0 921600\n", argv[0], argv[0]);
+        fprintf(stderr, "用法：%s <串口> <波特率> <UDP 端口>，例如 %s /dev/ttyUSB0 921600 9000\n", argv[0], argv[0]);
         return 1;
     }
     baud = strtoul(argv[2], &end, 10);
@@ -209,12 +245,25 @@ int main(int argc, char **argv)
         fprintf(stderr, "波特率要是数字：%s\n", argv[2]);
         return 1;
     }
+    /* 端口 0 给 bind 的意思是“随便分一个空闲端口”，电脑就不知道往哪发了，所以不收；
+       strtoul 收到 "-1" 不报错，负号按无符号取反，返回 ULONG_MAX，被 > 65535 挡掉 */
+    port = strtoul(argv[3], &end, 10);
+    if ((end == argv[3]) || (*end != '\0') || (port == 0UL) || (port > 65535UL))
+    {
+        fprintf(stderr, "UDP 端口要是 1~65535 的数字：%s\n", argv[3]);
+        return 1;
+    }
 
-    fd = serial_open(argv[1], (uint32_t)baud);
-    if (fd < 0)
+    serial_fd = serial_open(argv[1], (uint32_t)baud);
+    if (serial_fd < 0)
     {
         return 1;
     }
-    run(fd);
-    return 1;   /* run 只在串口出错或挂断时返回，原因它已经打出来了 */
+    udp_fd = udp_open((uint16_t)port);
+    if (udp_fd < 0)
+    {
+        return 1;
+    }
+    run(serial_fd, udp_fd);
+    return 1;   /* run 只在出错时返回（串口挂断也算），原因它已经打出来了 */
 }
