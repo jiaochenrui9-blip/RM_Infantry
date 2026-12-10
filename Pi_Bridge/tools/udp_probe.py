@@ -97,7 +97,9 @@ def main():
             try:
                 data = sock.recv(64)
             except ConnectionResetError:
-                # Windows 的 UDP socket 收到 ICMP 端口不可达（Pi 上这个端口没有程序在收）时，下一次 recv 抛这个
+                # Windows 的 UDP socket 收到 ICMP 端口不可达（Pi 上这个端口没有程序在收）时，下一次 recv 抛这个。
+                # 只在本机 127.0.0.1 上碰到过：经 Wi-Fi 到 Pi 时，Pi 回了 ICMP，这边却收不到，
+                # 所以这个数是 0 不说明对端在收，Pi 上程序没开时看着就是全丢
                 unreachable += 1
                 if unreachable == 1:
                     print(f'收到端口不可达：{addr[0]}:{args.port} 上没有程序在收，先在 Pi 上把回环开起来')
