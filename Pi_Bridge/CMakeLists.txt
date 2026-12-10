@@ -8,6 +8,7 @@ set(CMAKE_C_STANDARD 17)
 add_executable(pi_bridge main.c serial.c ../ESP-NOW/main/frame.c
     udp.c
     udp.h
+    bridge.c
 )
 
 # 命令码和 data 布局和 C 板共用一份：Shared/Link/pc_link.h（只依赖 stdint.h）
