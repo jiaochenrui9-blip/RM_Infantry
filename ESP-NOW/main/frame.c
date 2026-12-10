@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#define FRAME_SOF           0xA5U
 #define FRAME_HEADER_LEN    5U      /* SOF、data_len、seq、CRC8 */
 
 /* 拆帧用（和 C 板 PcLink_RxByte 一样）。字段在帧里的位置：[0] SOF，[1][2] data_len，[3] seq，[4] CRC8，

@@ -20,6 +20,9 @@ static uint32_t status_frames;  /* 这一秒拆出来的 CAR_STATUS 帧数 */
 static uint32_t hb_frames;      /* 这一秒拆出来的 C 板心跳回复（src 2）帧数，一帧算一次往返，所以也是往返的样本数 */
 static uint32_t udp_rx_pkts;    /* 这一秒 recvfrom 收到的 UDP 包数 */
 static uint32_t udp_tx_pkts;    /* 这一秒 sendto 发出去的 UDP 包数（只算成功的） */
+static struct sockaddr_in last_received_peer;  /* 最新一帧 UDP 收到的源地址，sendto 发回去用它 */
+static socklen_t last_received_peer_len;  /* last_received_peer 的实际长度，sendto 要传 */
+static uint32_t udp_errors;      /* 这一秒 sendto 失败的次数 */
 /* 这一秒心跳往返时间（ms）的最小、最大、总和，hb_frames 为 0 时没意义。
    最小值清成 UINT32_MAX，第一个样本一定比它小，on_frame 里不用单独处理第一个 */
 static uint32_t rtt_min_ms = UINT32_MAX;
@@ -133,7 +136,6 @@ static void print_stats(void)
 static void run(int serial_fd, int udp_fd)
 {
     uint64_t next_print = now_ms() + 1000;
-    uint64_t next_send = now_ms() + 100;
     struct pollfd pfd[2] = {{ .fd = serial_fd, .events = POLLIN },
                             { .fd = udp_fd,    .events = POLLIN }};
 
@@ -148,15 +150,8 @@ static void run(int serial_fd, int udp_fd)
             print_stats();
             next_print = now + 1000;
         }
-        if (now >= next_send)
-        {
-            send_heartbeat(serial_fd);
-            next_send = now + 100;
-        }
-        /* next_wait 是两个定时点里近的那个（是时刻，不是时长），poll 最多睡到它，哪个定时都不会晚 */
-        uint64_t next_wait = next_print < next_send ? next_print : next_send;
         /* 超时返回 0，这时 revents 也是 0，下面什么都不做，回到开头处理定时 */
-        int ret = poll(pfd, 2, (int)(next_wait - now));
+        int ret = poll(pfd, 2, (int)(next_print - now));
         if (ret < 0)
         {
             perror("poll");
@@ -180,6 +175,22 @@ static void run(int serial_fd, int udp_fd)
                     if (len != 0U)
                     {
                         on_frame(Frame_Get(), len);
+                        if (last_received_peer_len == 0U)
+                        {
+                            /* 还没收到过 UDP 包，没地址发不出去 */
+                            continue;
+                        }
+                        if (sendto(udp_fd,Frame_Get(),len,0,
+                            (struct sockaddr *)&last_received_peer,last_received_peer_len) >= 0)
+                        {
+                            udp_tx_pkts++;
+                        }
+                        else
+                        {
+                            udp_errors++;
+                            perror("sendto");
+                        }
+
                     }
                 }
             }
@@ -206,15 +217,20 @@ static void run(int serial_fd, int udp_fd)
             if (n >= 0)
             {
                 udp_rx_pkts++;
-                /* 原样回给发件人。UDP 的 sendto 整包成功或整包失败，不会像串口 write 那样只写进去一部分，所以不比长度。
-                   失败只打一行、不重发、不退出：发送缓冲区满（EAGAIN）、Wi-Fi 断开（ENETUNREACH 之类）退出重启也解决不了 */
-                if (sendto(udp_fd, udp_buf, (size_t)n, 0, (struct sockaddr *)&peer, plen) < 0)
+                uint16_t data_len = (uint16_t)(udp_buf[1] | ((uint16_t)udp_buf[2] << 8));
+                if ( n > 9 && n < (9 + FRAME_MAX_DATA_LEN) && udp_buf[0] == FRAME_SOF && n == data_len + 9)
                 {
-                    perror("sendto");
-                }
-                else
-                {
-                    udp_tx_pkts++;
+                    last_received_peer = peer;
+                    last_received_peer_len = plen;
+
+                    /*UDP收到之后原样写到串口，要检查长度，Frame_Pack 里有长度上限，超过就返回 0 */
+                    if (write(serial_fd, udp_buf, n) < 0)
+                    {
+                        if (errno != EAGAIN)
+                        {
+                            perror("write");
+                        }
+                    }
                 }
             }
             else if (errno != EAGAIN)

@@ -17,7 +17,7 @@
 - 第 3 步（接成桥）开工（12-10）：
   - 电脑这边 `tools/udp_probe.py --mode hb` 写好（agent 写）：发心跳帧、收 C 板回的算全程往返、数 CAR_STATUS。打包和 PROTOCOL.md 的心跳向量、RM-Link 的 `protocol.js` 逐字节对过；本机假 Pi 上各项计数都对，echo 模式回归过。
   - 顺带查到：从后台起的 Python 调了 `timeBeginPeriod(1)`，约 3 s 后 Windows 11 又按 15.6 ms 取整，探针已经加了 `SetProcessInformation` 关掉；第 2 步“回包最大间隔 33~35 ms”多半就是这个。
-  - pi_bridge 的转发还没动：开工前先说打算怎么改 run，先定 UDP → 串口要不要查包长。细节见第 3 步记录。
+  - pi_bridge 的转发：架构和分步定了（UDP → 串口按长度把关、不验 CRC；只改 main.c），我写第一版，写完 agent 加每秒那行和 UDP 间隔统计，再上板跑 3a。见第 3 步「架构和分步」。
 
 ## 要做成什么样
 
@@ -362,6 +362,30 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 验收：电脑上 CAR_STATUS 每秒约 20 帧；全程往返 ≈ 第 2 步的 Wi-Fi 往返 + 第 1 步的串口往返；跑 10 分钟，丢弃计数不涨。
 - 想清楚的：`write` 没写完、`EINTR`；串口拔了 poll 返回什么、程序该退出还是等（1d 实测：revents 0x19、read 返回 0，退出，见第 1 步记录）；两台电脑同时发会怎样（回包跟着最后一个走）；这个 UDP 端口热点里谁都能发，所以热点要有密码，不在公共网络上开。
 
+架构和分步（2026-12-10 定）：
+
+- 文件：只改 `main.c`，不加新文件。
+- 定下来的：
+  - UDP → 串口按长度把关：`FRAME_OVERHEAD ≤ n ≤ FRAME_MAX_LEN`（9~189）、`buf[0] == 0xA5`、`n == data_len + 9`（data_len 是 buf[1]、buf[2] 的小端 u16），不满足就丢、计“长度不对”。原因：C 板拆帧时帧头过了 CRC8 就按 data_len 往后收，CRC16 错整段丢掉、不回头重找（`pc_link.c` 的 `PcLink_RxByte`），比帧头说的短的包会把后面那帧真帧一起吃掉；Pi 这边保证一包一帧，坏包只丢它自己。所以一个 UDP 包里拼两帧也会被整包丢掉，电脑那边一定要一次发一帧。
+  - 不验 CRC：要验得把 `frame.c` 里 static 的 CRC 函数露出来（ESP-NOW 也编这个文件），C 板本来就验。0xA5：`FRAME_SOF` 原来是 `frame.c` 的私有宏，3a 第一版要用，挪进了 `frame.h`（WSL 的 gcc 编 frame.c，-O0、-O2 挪前挪后的 .o 都逐字节相同，ESP32 不用重烧）；C 板 `pc_link.c` 的 `PC_LINK_SOF` 是另一份，Pi 不编它。
+  - 串口 → UDP：拆出一帧就发给最近一次来包的地址；还没来过包就丢，计“没对端”。
+  - 删掉：第 1 步的心跳（`send_heartbeat`、`next_send`，poll 的超时只看 `next_print`）、`on_frame` 里算往返那段（`hb_frames`、`rtt_*`）、第 2 步的回环。`on_frame` 里 CAR_STATUS 拷进 `last_status` 那段留着，第 5 步看 mode / flags 用。
+- 谁写：
+  - 我写：run 里两个方向的转发、对端怎么存、长度检查、上面要删的，以及转发里的计数（串口写的字节、没对端、长度不对）。
+  - agent 写（我第一版写完以后再加，免得两边同时改 main.c）：print_stats 改成第 3 步那一行（串口收 / 写字节、成帧字节、状态帧、UDP 收 / 发包、没对端、长度不对、这一秒相邻两个 UDP 包的最大间隔、mode / flags / yaw / pitch）；UDP 那段里量最大间隔的几行。
+- 分步：
+  - 3a 最小的桥。C 板接着，电脑 `udp_probe.py --mode hb` 跑 60 s。预计电脑：心跳每秒发 50 回 50，状态每秒 20 帧，全程往返中位约 13 ms（第 2 步 Wi-Fi 10.4 + 第 1 步串口 2.75）。Pi 每秒：串口收 1330 B（20 × 29 + 50 × 15）全部成帧，串口写 750 B（50 × 15），UDP 收 50、发 70；探针开之前“没对端”每秒 20。
+  - 3b 边界：短包、超长包、帧头坏的包（“长度不对”涨，后面的心跳照回）；两台电脑先后发（回包跟着后一个走）；电脑关了探针以后 Pi 还往旧地址发，`sendto` 报不报错。
+  - 3c 跑 10 分钟：丢弃计数不涨，记 UDP 间隔超过 100 ms 的次数（手机热点的卡顿还在）。
+  - CH340 的 TX、RX 短接那步跳过：C 板现成接着；短接时回来的是自己发的帧，探针只会都记成“对不上”。
+- 写转发时要自己想的：
+  - 对端存哪：现在 `peer` 是 UDP 那个块里的局部变量，串口那段也要用；`plen` 要一起存，`sendto` 要用。“还没来过包”能不能不加单独的标志。
+  - 转发放 `on_frame` 里还是 run 里：`on_frame` 现在拿不到 `udp_fd` 和对端。
+  - `Frame_Get()` 的帧只在下次喂字节之前有效：`sendto` 返回时数据拷进内核了没有。
+  - 串口 fd 是非阻塞的：`write` 只写进一部分或 EAGAIN 时，C 板那边会怎样（和短包一样）；正常约 2.3 KB/s，921600 约 92 KB/s，什么时候会碰到。
+  - Wi-Fi 断了 `sendto` 每帧都失败，一帧打一行 perror 每秒就是二三十行：打印还是计数。
+  - UDP 缓冲区开 200 B 而不是 189 B 的用处：超长的包读出来至少 190 B，看得出来。
+
 记录（2026-12-10）：
 
 - `tools/udp_probe.py` 加了 `--mode hb`（agent 写），默认还是 echo：
@@ -380,7 +404,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 顺带查到 Windows 定时器的事（第一次跑假 Pi 时，往返中位到第 4 s 从 3 ms 跳到 15.6 ms，这么发现的）：
   - 从后台起的进程（agent 的 shell 里起的，没有窗口）调了 `timeBeginPeriod(1)`，select(1 ms) 前 3 s 实际中位 1.2 ms，之后一直是 15.5~15.7 ms。先调 `SetProcessInformation`（ProcessPowerThrottling，ControlMask 置 `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`、StateMask 0）再调 `timeBeginPeriod(1)`，10 s 里一直是 1.1~1.3 ms。探针加上了。在 PowerShell 窗口里前台跑会不会这样，没试。
   - 影响的只是发包节奏：50 Hz 的包落到 15.6 ms 的格子上，间隔变成 15.6 / 31.2 ms。往返照样准：等回包靠 socket 可读，包到了 select 马上返回（限制生效那几秒 echo 的往返还是 0.2 ms）。第 2 步的“回包最大间隔 33~35 ms”多半就是这个（见第 2 步记录）。
-- 下一步：pi_bridge 的转发（我写，开工前先说打算怎么改 run）。先定 UDP → 串口要不要查包长：C 板拆帧时帧头过了 CRC8 就按 data_len 往后收，CRC16 错整段丢掉、不回头重找（`pc_link.c` 的 `PcLink_RxByte`），所以比帧头说的短的包，会把后面那帧真帧一起吃掉。
+- 下一步：pi_bridge 的转发（我写）。UDP → 串口要不要查包长，同日定了查长度、不验 CRC，见上面「架构和分步」。
 
 ### 第 4 步：RM-Link 加「UDP → Muse Pi」
 

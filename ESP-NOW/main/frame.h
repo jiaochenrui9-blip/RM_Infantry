@@ -10,6 +10,7 @@
  * CRC16 反射多项式 0x8408、初值 0xFFFF，校验 CRC16 之前的全部字节。
  * ESP32 只按帧切开转发，cmd 和 data 不看。
  */
+#define FRAME_SOF           0xA5U   /* 帧的第一个字节 */
 #define FRAME_MAX_DATA_LEN  180U    /* RM-Tuner 的上限，和 C 板的 PC_LINK_MAX_DATA_LEN 一样 */
 #define FRAME_OVERHEAD      9U      /* 帧头 5 + cmd 2 + CRC16 2 */
 #define FRAME_MAX_LEN       (FRAME_MAX_DATA_LEN + FRAME_OVERHEAD)
