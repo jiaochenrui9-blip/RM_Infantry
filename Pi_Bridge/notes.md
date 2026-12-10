@@ -19,6 +19,7 @@
   - 顺带查到：从后台起的 Python 调了 `timeBeginPeriod(1)`，约 3 s 后 Windows 11 又按 15.6 ms 取整，探针已经加了 `SetProcessInformation` 关掉；第 2 步“回包最大间隔 33~35 ms”多半就是这个。
   - pi_bridge 的转发：架构和分步定了（UDP → 串口按长度把关、不验 CRC；只改 main.c），见第 3 步「架构和分步」。
   - 3a 做完：第一版 ab57d58（两个方向的转发、对端、长度检查是我写的，评审里必须改的两处我改了），评审剩下的和每秒那行、UDP 间隔统计 agent 改完（9078fe5）；本机 WSL 用 pty 当串口、python 假 C 板测过坏包和 9 B / 189 B 边界帧。上板 60 s：电脑 ⇄ Pi 两个方向 0 丢，Pi 每秒那行和预计的一样，全程往返中位 15.2 ms（同时段 echo 10.7 ms）；“没回”的都是 C 板合并了成串到的心跳。热点卡顿那几秒，Pi 收包间隔有 5 秒超过 100 ms（C 板的超时）。细节见第 3 步记录「3a」。下一步 3b（边界包在板上再跑一遍；探针关了以后 sendto 报不报错，在板子回环上看）。
+  - 拆文件（3a 之后，agent 拆，162551f）：两个方向的转发、对端、每秒的计数和那一行从 main.c 搬进 `bridge.c` / `bridge.h`，对外三个函数（`bridge_serial_to_udp`、`bridge_udp_to_serial`、`bridge_print_stats`）；main.c 只剩参数、打开、poll 循环和定时。行为不变：WSL 假 C 板复测、板上 20 s 都和拆之前一样。见第 3 步记录「拆文件」。
 
 ## 要做成什么样
 
@@ -433,6 +434,26 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
     - 探针退出后 Pi 每秒还往电脑的旧端口发 20 帧，17 s 发失败 0。经 Wi-Fi 时电脑不一定回 ICMP（第 2 步反方向 Pi 回的电脑就收不到），这次分不出是电脑没回还是内核不报，3b 在板子自己的回环上看。
   - 同时段 echo（`~/study/udp/udp_echo`，20 s 1000 包 0 丢）：往返中位 10.7 ms，和第 2 步的 10.4 一样。全程中位 15.2 比它多约 4.5 ms，比预计的 13 ms（10.4 + 串口 2.75）多 2 ms 左右；第 1 步 Pi 自己量的串口往返是 1~4 ms，多出来的差在哪没细分。
 - 3a 做完。下一步 3b：边界包经 Wi-Fi 在板上再跑一遍（本机测过的那些）、换对端、探针关了以后 sendto 报不报错（板子回环）。
+
+记录「拆文件」（2026-12-10，3a 之后，agent 拆，162551f）：
+
+- 原因：main.c 269 行，run 一个函数 146 行，poll 循环和两个方向的转发写在一起，嵌套很深。
+- 现在的文件：
+  - `main.c`（106 行）：`now_ms`、参数检查、打开串口和 UDP、`run` 的 poll 循环和每秒定时。哪个 fd 的 revents 不是 0 就调对应的函数，返回 -1 就退出。
+  - `bridge.h` / `bridge.c`（184 行）：两个方向的转发、对端、每秒的计数和打印、`on_frame`，变量都是 static。对外三个函数：
+    - `int bridge_serial_to_udp(int serial_fd, int udp_fd)`：串口可读时调，读一次，拆出的帧发给对端；串口挂断或出错返回 -1。
+    - `int bridge_udp_to_serial(int udp_fd, int serial_fd, uint64_t rx_ms)`：UDP 可读时调，收一个包，过了长度检查就写串口、记对端；recvfrom 出错返回 -1。`rx_ms` 是包到的时刻，run 在 poll 之后读好传进来，bridge.c 不用再有一份 `now_ms`。
+    - `void bridge_print_stats(void)`：每秒调一次，打一行、清零（就是原来的 `print_stats`）。
+  - `serial.c`、`udp.c`、frame.c 没动；CMake 加了 bridge.c。
+- 为什么这么分：
+  - 两个方向放一个文件、不按方向拆成两个：对端是 UDP → 串口那边记、串口 → UDP 那边用，放在一个文件里能是 static，不用 extern。
+  - 计数在哪儿加就在哪儿打印，不为跨文件传计数建结构体。
+  - 原来出错是 break 跳出 run，搬进函数以后跳不出去，改成返回 -1，run 看到 -1 再 break。
+  - run 里的调用写成两层 if，不写成 `if ((revents != 0) && (bridge_xxx() < 0))`：有副作用的函数调用不放在 && 右边，读的时候不用去想它到底调没调。
+- 只是搬代码：和拆之前的 main.c 按忽略空白 diff，只差 include、break → return -1、rx_ms 改成参数、print_stats 改名和几句注释，搬过去的代码没变。
+- 验证：
+  - WSL `-O0` / `-O2` 0 警告，WSL 里 CMake 也编过；pty 假 C 板那组复测（hb 10 s、8 个该挡的包、9 / 189 B 边界帧、CRC16 错的帧、换对端），数和拆之前一样。
+  - 板上 CMake 0 警告；接 C 板 `udp_probe.py --mode hb` 20 s：发 1000 回 1000，坏包 0、对不上 0，CAR_STATUS 每秒 20.0；Pi 每秒那行和 3a 一样（串口收 1330、写 750 B，UDP 收 50、发 70，长度不对、发失败 0）。往返中位 15.9 ms，比 3a 的 15.2、15.3 高 0.6~0.7 ms；拆文件只是每个包多一层函数调用，解释不了这么多，多半是两次之间 Wi-Fi 的波动。
 
 ### 第 4 步：RM-Link 加「UDP → Muse Pi」
 
