@@ -15,21 +15,20 @@
 
 /* 每秒一行的计数，print_stats 打完清零 */
 static uint32_t rx_bytes;       /* 这一秒从串口读到的字节数 */
+static uint32_t tx_bytes;       /* 这一秒写进串口的字节数 */
 static uint32_t frame_bytes;    /* 这一秒拆出来的帧（两个 CRC 都对）的字节数之和 */
 static uint32_t status_frames;  /* 这一秒拆出来的 CAR_STATUS 帧数 */
-static uint32_t hb_frames;      /* 这一秒拆出来的 C 板心跳回复（src 2）帧数，一帧算一次往返，所以也是往返的样本数 */
 static uint32_t udp_rx_pkts;    /* 这一秒 recvfrom 收到的 UDP 包数 */
 static uint32_t udp_tx_pkts;    /* 这一秒 sendto 发出去的 UDP 包数（只算成功的） */
-static struct sockaddr_in last_received_peer;  /* 最新一帧 UDP 收到的源地址，sendto 发回去用它 */
-static socklen_t last_received_peer_len;  /* last_received_peer 的实际长度，sendto 要传 */
-static uint32_t udp_errors;      /* 这一秒 sendto 失败的次数 */
-/* 这一秒心跳往返时间（ms）的最小、最大、总和，hb_frames 为 0 时没意义。
-   最小值清成 UINT32_MAX，第一个样本一定比它小，on_frame 里不用单独处理第一个 */
-static uint32_t rtt_min_ms = UINT32_MAX;
-static uint32_t rtt_max_ms;
-static uint32_t rtt_sum_ms;
+static uint32_t udp_errors;     /* 这一秒 sendto 失败的次数 */
+static uint32_t no_peer_frames; /* 这一秒拆出来、但还没有对端、没转出去的帧数 */
+static uint32_t bad_len_pkts;   /* 这一秒长度检查没过、丢掉的 UDP 包数 */
+static uint32_t udp_gap_max_ms; /* 这一秒相邻两个 UDP 包的最大间隔（跨秒的那一对算在后一秒） */
 
-static PcLink_CarStatus_t last_status;  /* 最新一帧 CAR_STATUS 的 data */
+static struct sockaddr_in last_received_peer;   /* 最近一个通过长度检查的 UDP 包的发件人，串口拆出的帧发给它 */
+static socklen_t last_received_peer_len;        /* 它的长度，sendto 要传；0 = 还没收到过通过检查的包 */
+static uint64_t last_udp_rx_ms;                 /* 上一个 UDP 包到的时刻，0 = 还没收到过 */
+static PcLink_CarStatus_t last_status;          /* 最新一帧 CAR_STATUS 的 data */
 
 static uint64_t now_ms(void)
 {
@@ -38,7 +37,7 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 }
 
-static void on_frame(const uint8_t *frame,uint16_t frame_len)
+static void on_frame(const uint8_t *frame, uint16_t frame_len)
 {
     uint16_t cmd = (uint16_t)(frame[5] | ((uint16_t)frame[6] << 8));
     const uint8_t *data = &frame[7];
@@ -53,84 +52,28 @@ static void on_frame(const uint8_t *frame,uint16_t frame_len)
                 memcpy(&last_status, data, sizeof(PcLink_CarStatus_t));
             }
             break;
-        case PC_LINK_CMD_HEARTBEAT:
-            if (frame_len >= (FRAME_OVERHEAD + sizeof(PcLink_Heartbeat_t)))
-            {
-                PcLink_Heartbeat_t hb;
-
-                memcpy(&hb, data, sizeof(PcLink_Heartbeat_t));
-                /* C 板只回 src 0 的心跳，回的 src 是 2，timestamp 是把我们发出去的那 4 个字节原样拷回来 */
-                if (hb.src == PC_LINK_SRC_CAR)
-                {
-                    /* 往返 = 收到回复的时刻 - 发出时填进去的时刻，两个都是 Pi 自己的时钟，不用和 C 板对时。
-                       收到的时刻要在这里重新读：run 开头的 now 是 poll 之前读的，poll 一直睡到这些字节到了才醒，
-                       用它会把等的这段漏掉。发的时候填的是 u32，这里也截成 u32 再减：无符号减法按 2^32 取模，
-                       49.7 天回绕一次也照样对；在 u64 里减，开机超过 49.7 天以后结果会多出 2^32 的整数倍 */
-                    uint32_t rtt = (uint32_t)now_ms() - hb.timestamp_ms;
-
-                    hb_frames++;
-                    rtt_sum_ms += rtt;
-                    if (rtt < rtt_min_ms)
-                    {
-                        rtt_min_ms = rtt;
-                    }
-                    if (rtt > rtt_max_ms)
-                    {
-                        rtt_max_ms = rtt;
-                    }
-                }
-            }
-            break;
         default:
             break;
     }
 }
 
-/* 只为单独测串口：Pi 自己发心跳（src 0），C 板回 src 2 的，on_frame 里算往返。接成桥以后不能留：
-   C 板也会回这一份，转给电脑后，电脑拿 Pi 的时间戳和自己的时钟相减，往返就乱了 */
-static void send_heartbeat(int fd)
-{
-    PcLink_Heartbeat_t hb = {.timestamp_ms = (uint32_t)now_ms(), .src = PC_LINK_SRC_PC, .state = PC_LINK_STATE_NORMAL};
-    uint8_t buf[FRAME_OVERHEAD + sizeof(PcLink_Heartbeat_t)];   /* Frame_Pack 要 data 长度 + FRAME_OVERHEAD */
-    uint16_t len = Frame_Pack(buf, PC_LINK_CMD_HEARTBEAT, &hb, sizeof(hb));
-    ssize_t n = write(fd, buf, len);
-
-    /* 没写完只打一行、不补写：下个周期还会发 */
-    if (n < 0)
-    {
-        perror("write");
-    }
-    else if (n != len)
-    {
-        fprintf(stderr, "write: 只写了 %zd/%u 字节\n", n, len);
-    }
-}
-
-/* 1 s 定时到点时调。mode、flags、角度是最新一帧的；这一秒一帧都没收到时还是以前那帧的，看帧数判断。
-   往返放在行尾：这一秒没收到心跳回复时只打 --，前面各列不错位 */
+/* 1 s 定时到点时调。mode、flags 是最新一帧 CAR_STATUS 的；这一秒一帧都没收到时还是以前那帧的，看状态帧数判断 */
 static void print_stats(void)
 {
-    printf("收 %4u B  成帧 %4u B  状态 %2u 帧  心跳 %u 帧  mode %u  flags 0x%02X  yaw %7.2f  pitch %7.2f"
-           "  UDP 收 %3u 发 %3u 包",
-           rx_bytes, frame_bytes, status_frames, hb_frames, last_status.mode, last_status.flags,
-           last_status.gimbal_yaw / 100.0, last_status.gimbal_pitch / 100.0, udp_rx_pkts, udp_tx_pkts);
-    if (hb_frames > 0U)
-    {
-        printf("  往返 %u~%u ms 平均 %.1f\n", rtt_min_ms, rtt_max_ms, (double)rtt_sum_ms / hb_frames);
-    }
-    else
-    {
-        printf("  往返 --\n");
-    }
+    printf("串口 收 %4u 写 %4u B  成帧 %4u B  状态 %2u 帧  UDP 收 %3u 发 %3u 包  最大间隔 %4u ms"
+           "  没对端 %2u  长度不对 %u  发失败 %u  mode %u  flags 0x%02X\n",
+           rx_bytes, tx_bytes, frame_bytes, status_frames, udp_rx_pkts, udp_tx_pkts, udp_gap_max_ms,
+           no_peer_frames, bad_len_pkts, udp_errors, last_status.mode, last_status.flags);
     rx_bytes = 0U;
+    tx_bytes = 0U;
     frame_bytes = 0U;
     status_frames = 0U;
-    hb_frames = 0U;
     udp_rx_pkts = 0U;
     udp_tx_pkts = 0U;
-    rtt_min_ms = UINT32_MAX;
-    rtt_max_ms = 0U;
-    rtt_sum_ms = 0U;
+    udp_errors = 0U;
+    no_peer_frames = 0U;
+    bad_len_pkts = 0U;
+    udp_gap_max_ms = 0U;
 }
 
 static void run(int serial_fd, int udp_fd)
@@ -141,8 +84,8 @@ static void run(int serial_fd, int udp_fd)
 
     while (1)
     {
-        /* 定时和超时用同一个 now：先做到点的事，再用它算超时。next_print、next_send 都从 now 往后推，做完到点的以后
-           两个都在 now 后面，超时就一定在 1~100 ms；写成 next += 周期 的话，卡住超过一个周期时加完还在 now 前面，
+        /* 定时和超时用同一个 now：先做到点的事，再用它算超时。next_print 从 now 往后推，做完到点的以后
+           一定在 now 后面，超时就在 1~1000 ms；写成 next += 周期 的话，卡住超过一个周期时加完还在 now 前面，
            无符号相减绕回，转 int 成负数，poll 无限等 */
         uint64_t now = now_ms();
         if (now >= next_print)
@@ -177,20 +120,25 @@ static void run(int serial_fd, int udp_fd)
                         on_frame(Frame_Get(), len);
                         if (last_received_peer_len == 0U)
                         {
-                            /* 还没收到过 UDP 包，没地址发不出去 */
+                            /* 还没收到过通过检查的 UDP 包，不知道发给谁 */
+                            no_peer_frames++;
                             continue;
                         }
-                        if (sendto(udp_fd,Frame_Get(),len,0,
-                            (struct sockaddr *)&last_received_peer,last_received_peer_len) >= 0)
+                        if (sendto(udp_fd, Frame_Get(), len, 0,
+                                   (struct sockaddr *)&last_received_peer, last_received_peer_len) >= 0)
                         {
                             udp_tx_pkts++;
                         }
                         else
                         {
+                            /* sendto 失败多半是网络那头的原因，会一直失败下去，每帧打一行就是每秒几十行；
+                               只打这一秒的第一次，次数看每秒那行 */
                             udp_errors++;
-                            perror("sendto");
+                            if (udp_errors == 1U)
+                            {
+                                perror("sendto");
+                            }
                         }
-
                     }
                 }
             }
@@ -216,21 +164,53 @@ static void run(int serial_fd, int udp_fd)
             ssize_t n = recvfrom(udp_fd, udp_buf, sizeof(udp_buf), 0, (struct sockaddr *)&peer, &plen);
             if (n >= 0)
             {
+                /* 相邻两个 UDP 包的间隔。RM-Link 的控制帧一帧一个包，间隔超过 100 ms（PC_LINK_TIMEOUT_MS）C 板就判离线。
+                   时刻要在这里重新读：run 开头的 now 是 poll 之前读的，poll 可能已经睡了几百 ms */
+                uint64_t rx_ms = now_ms();
+                if (last_udp_rx_ms != 0U)
+                {
+                    uint32_t gap = (uint32_t)(rx_ms - last_udp_rx_ms);
+                    if (gap > udp_gap_max_ms)
+                    {
+                        udp_gap_max_ms = gap;
+                    }
+                }
+                last_udp_rx_ms = rx_ms;
                 udp_rx_pkts++;
+
+                /* 一个包要正好是一整帧才写串口：C 板拆帧时帧头过了 CRC8 就按 data_len 往后收，CRC16 错整段丢掉、
+                   不回头重找，比帧头说的短的包会把后面那帧真帧一起吃掉。CRC 不验，C 板会验。
+                   帧长 9（data 空）~ 189（data 180，C 板的上限）两头都合法。上限要单独查：只查 包长 = data_len + 9 的话，
+                   data_len 181~191 的包（190~200 B，比 udp_buf 长、被截短的也算）也能过。
+                   n < 3 时 [1][2] 不是这个包写进来的，data_len 没意义，但 && 从左往右算，n >= FRAME_OVERHEAD 不成立就用不到它 */
                 uint16_t data_len = (uint16_t)(udp_buf[1] | ((uint16_t)udp_buf[2] << 8));
-                if ( n > 9 && n < (9 + FRAME_MAX_DATA_LEN) && udp_buf[0] == FRAME_SOF && n == data_len + 9)
+                if ((n >= FRAME_OVERHEAD) && (n <= FRAME_MAX_LEN) && (udp_buf[0] == FRAME_SOF) &&
+                    (n == data_len + FRAME_OVERHEAD))
                 {
                     last_received_peer = peer;
                     last_received_peer_len = plen;
 
-                    /*UDP收到之后原样写到串口，要检查长度，Frame_Pack 里有长度上限，超过就返回 0 */
-                    if (write(serial_fd, udp_buf, n) < 0)
+                    /* 原样写串口。write 的 EAGAIN 和 read 的不一样：是串口的发送缓冲区满了，一个字节都没写进去，
+                       这一帧就丢了，所以也打出来。只写进去一部分时 C 板收到半帧，会接着往后收，把后面的帧也吃掉。
+                       正常每秒最多几 KB，921600 波特率每秒能发 92160 B，缓冲区满不了；真碰到了只打一行、不补写，
+                       控制帧 20 ms 后就有新的 */
+                    ssize_t w = write(serial_fd, udp_buf, (size_t)n);
+                    if (w < 0)
                     {
-                        if (errno != EAGAIN)
+                        perror("write");
+                    }
+                    else
+                    {
+                        tx_bytes += (uint32_t)w;
+                        if (w != n)
                         {
-                            perror("write");
+                            fprintf(stderr, "write: 只写了 %zd/%zd 字节\n", w, n);
                         }
                     }
+                }
+                else
+                {
+                    bad_len_pkts++;
                 }
             }
             else if (errno != EAGAIN)
