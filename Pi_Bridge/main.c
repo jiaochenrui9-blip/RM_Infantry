@@ -1,17 +1,17 @@
 #include <errno.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 #include "serial.h"
 #include "udp.h"
 #include "pc_link.h"
 #include "frame.h"
-#include <arpa/inet.h>
-#include <sys/socket.h>
 
 /* 每秒一行的计数，print_stats 打完清零 */
 static uint32_t rx_bytes;       /* 这一秒从串口读到的字节数 */
@@ -199,25 +199,29 @@ static void run(int serial_fd, int udp_fd)
         {
             unsigned char udp_buf[200];
             struct sockaddr_in peer;                  // recvfrom 填：谁发来的
-            socklen_t plen = sizeof (peer);
-            ssize_t a = recvfrom(udp_fd, udp_buf, sizeof (udp_buf), 0, (struct sockaddr *)&peer, &plen);
-            if (a < 0)
+            socklen_t plen = sizeof(peer);            // 传入传出：进去是 peer 的大小，出来是地址实际的长度，所以每次都要重新设
+            /* 非阻塞 recvfrom 的返回值：>=0 收到一个包，0 也是（UDP 允许 0 字节的包，和串口 read 返回 0 是挂断不一样）；
+               -1 且 errno 是 EAGAIN 是 poll 报了可读、其实没有包（见 udp_open 里 SOCK_NONBLOCK 的注释），回去接着等 */
+            ssize_t n = recvfrom(udp_fd, udp_buf, sizeof(udp_buf), 0, (struct sockaddr *)&peer, &plen);
+            if (n >= 0)
+            {
+                udp_rx_pkts++;
+                /* 原样回给发件人。UDP 的 sendto 整包成功或整包失败，不会像串口 write 那样只写进去一部分，所以不比长度。
+                   失败只打一行、不重发、不退出：发送缓冲区满（EAGAIN）、Wi-Fi 断开（ENETUNREACH 之类）退出重启也解决不了 */
+                if (sendto(udp_fd, udp_buf, (size_t)n, 0, (struct sockaddr *)&peer, plen) < 0)
+                {
+                    perror("sendto");
+                }
+                else
+                {
+                    udp_tx_pkts++;
+                }
+            }
+            else if (errno != EAGAIN)
             {
                 perror("recvfrom");
                 break;
             }
-            udp_rx_pkts++;
-
-            ssize_t b = sendto(udp_fd, udp_buf, a, 0, (struct sockaddr *)&peer, plen);   // 原样回给寄件人
-            if (b < 0)
-            {
-                perror("sendto");
-            }
-            else if (b != a)
-            {
-                fprintf(stderr, "sendto: 只发了 %zd/%zd 字节\n", b, a);
-            }
-            udp_tx_pkts++;
         }
     }
 }

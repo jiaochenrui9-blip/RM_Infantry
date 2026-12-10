@@ -2,11 +2,12 @@
 
 > 记进度和注意事项。一步一个对话：开工前先看「当前进度」「开发流程」和这一步的条目；做完把结果记在这一步下面，再改「当前进度」。
 
-## 当前进度（2026-12-09）
+## 当前进度（2026-12-10）
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
 - 第 1 步（串口这半边）做完：拆帧直接编 ESP-NOW 的 frame.c，文件和主循环的安排定了，分 1a~1d 四小步（见第 1 步「架构和分步」）。1a 做完：第一版跑通（287b962），按评审改完（0954811），每秒还是 580 B，串口挂断能打印退出（pty 上实测）。1b 做完（9a9b99b）：接 C 板每秒 580 B 全部成帧、20 帧 CAR_STATUS，转 C 板角度跟着变、大小对得上（随手转的，方向没核对，不用查）。1c 第一版上板通了（07717a1）：每 100 ms 发一帧心跳，61 s 609 帧全回，往返 1~4 ms、平均 2.75 ms（第 3 步的基准）；Pi → C 板方向、C 板 12-07 新拆帧的收帧都验了。评审出的 send_heartbeat 几处 bff7f20 改完，复测和改前一样（见第 1 步记录「1c 第一版评审」）。1c 做完。1d 做完（12-09，没改代码，用 strace 看系统调用）：C 板断电程序照跑、每秒收 0 B，上电自己恢复（C 板 seq 从 0 重来）；拔 CH340 时 ppoll 的 revents 是 POLLIN|POLLERR|POLLHUP、read 返回 0，打“串口被挂断”、退出码 1，插回去还是 ttyUSB0；开串口第一秒偶尔多出来的旧帧是 CH340 芯片里存的（关串口后最先收到的 61 B），tcflush 偶尔漏一包，不改；可选的 stdin 发急停没做。细节见第 1 步记录「1d」。下一步第 2 步（UDP 这半边）。
+- 第 2 步在做（12-10）：Wi-Fi 这一段量完了。pi_bridge 里的 UDP：拆法和分步定了（见第 2 步「架构和分步」）。2a 代码写完：第一版 b0c7347（`udp.h` / `udp.c` 和 run 里 UDP 那段是我写的，评审里必须改的三处我改了），评审剩下的 agent 改完，WSL 上 pty + 本机回环试过（见第 2 步记录「2a」），下一步上板跑 2a。对端用的是自己在板子上练手写的 C 回环 `~/study/udp/udp_echo.c`（bind 9000，不进仓库）；电脑的 `tools/udp_probe.py` 写好了，50 Hz 两次共 9000 包 0 丢，平常往返中位约 10 ms。但手机热点每隔一阵有几秒一段的卡顿：约 0.4 s 停一次、每次 60~100 ms，最长 235 ms，相邻回包间隔超过 100 ms（C 板的超时）两次各 7、8 回。三路同时量，电脑→手机、Pi→手机同一时刻一起停，所以主要是手机热点自己，不是 Pi 的省电，省电先不关。网络打算换成：手机 USB 共享上网给新买的小主机，小主机开 Wi-Fi 当路由器，电脑、Pi 都连它，换好再量一次。细节见第 2 步记录。
 
 ## 要做成什么样
 
@@ -33,7 +34,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 1 个 UDP 包 = 1 帧：RM-Link `app.js` 的 `tx()` 每次编码一帧、调一次 `transport.write`，UDP 传输层一次 write 发一个包就成立。所以 UDP 那边不用拆帧，只有串口这边要拆。
 - RM-Link 的 UDP 放 Electron 主进程（Node 的 `dgram`），经 preload + IPC 给页面用。网页里发不了 UDP，所以只有桌面版有这个选项，网页版（Chrome / Edge 打开的）没有。
 - pi_bridge 单线程 `poll`：同时等串口 fd、UDP socket 和定时（每秒一行统计）。
-- 串口设备、波特率、UDP 端口都从命令行给，不写死（以后换 Jetson 这类小电脑也能直接用），大概是 `pi_bridge /dev/ttyUSB0 921600 <端口>`，第 0~2 步定下来改这里。C 板这一路是 921600 8N1。
+- 串口设备、波特率、UDP 端口都从命令行给，不写死（以后换 Jetson 这类小电脑也能直接用），定成 `pi_bridge /dev/ttyUSB0 921600 9000`（12-10 定）：UDP 端口 9000，第 4 步 RM-Link 的默认值跟它。C 板这一路是 921600 8N1。
 
 ## 先不做的
 
@@ -268,6 +269,65 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 收不到回包时先查：Windows 防火墙（第一次可能弹提示；热点多半被认成“公用网络”，要允许公用）；电脑上的代理（Bettbox）开着 TUN 的话先关掉试一次；`k1` 解析不了就先用 IP。
 - 学的：`socket` / `bind` / `recvfrom` / `sendto`、`sockaddr_in`、`htons` 字节序、UDP 的包边界（一次 `recvfrom` 拿一个包）。
 - 验收：1 分钟约 3000 个包，丢包是 0 或接近 0；往返时间的中位数、最大值记在这里；定下要不要关省电。
+架构和分步（2026-12-10 定）：
+
+- 文件：
+  - `udp.h` / `udp.c`：`int udp_open(uint16_t port)`，绑在本机所有地址的 port 上，等数据靠 poll；失败打印原因，返回 -1。和 `serial_open` 一个样子。
+  - `main.c`：参数 `<串口> <波特率> <UDP 端口>` → `serial_open` → `udp_open` → `run(serial_fd, udp_fd)`。
+- 谁写：
+  - 我写：`udp.h` / `udp.c`；`run` 里 UDP 那段：poll 两个 fd，串口那段不动；UDP 可读就 recvfrom，原样 sendto 回去，`udp_rx_pkts`、`udp_tx_pkts` 加一。
+  - agent 写：CMake 加 udp.c、main 的第三个参数（1~65535，WSL 上用桩试过 0、-1、65536、abc、空串都挡住）、print_stats 每秒那行加 `UDP 收 / 发 N 包`（12-10 加好了）。
+- 回环只这一步用，第 3 步换成转发；第 1 步 Pi 自己发的心跳也还留着，第 3 步一起删。
+- 分步：
+  - 2a 最小回环。验：C 板接着，每秒那行串口照旧 730 B、心跳往返照旧；电脑 `udp_probe.py` 50 Hz 60 s，0 丢，每秒 UDP 收 50 发 50；往返中位和 udp_echo 那次比（10 ms，那次每包经 ssh 打一行，pi_bridge 一秒才一行）。
+  - 2b 边界：端口被占（udp_echo 还占着 9000 时跑一次 pi_bridge，看 bind 报什么，再关掉 udp_echo）；0 字节的包；比缓冲区大的包。udp_probe.py 要加发这些包的选项，agent 加。
+
+- 写 pi_bridge 的 UDP 时要自己想的（udp_echo 是阻塞的单 fd 循环，搬进 poll 主循环要变的地方）：
+  - poll 说可读以后 recvfrom 还会不会阻塞；要不要像串口一样 O_NONBLOCK（`socket` 的 type 可以直接或上 `SOCK_NONBLOCK`）。板子上 `man 2 poll` 的 BUGS 一节（指到 select(2) 的 BUGS）。
+  - recvfrom 返回 0 是什么意思：UDP 允许 0 字节的包，和串口 read 返回 0（挂断）不是一回事。板子上 `man 2 recv`。
+  - recvfrom 的地址长度（`socklen_t`）是传入传出的：调用前填缓冲区大小，返回时改成实际长度，每次调用前都要重新设成 `sizeof`。udp_echo 里声明在循环里面，是对的。
+  - 一次 POLLIN 读一个包，还是读到 EAGAIN 为止。
+  - sendto 失败（比如 Wi-Fi 断了）该不该退出：串口出错是退出、交给第 6 步的 systemd 重启，Wi-Fi 断了退出重启没用。
+  - 每包 printf 换成每秒一行的计数：每包打一行会经 ssh 回电脑，也占 Wi-Fi。
+  - 收包缓冲区多大：第 3 步要按包长丢包（超过 189 B），缓冲区要比最长的帧大，不然长包被截短也看不出来。
+
+记录（2026-12-10）：
+
+- 对端：自己练手写的 `~/study/udp/udp_echo.c`（板子的 study 目录，不进仓库）：`socket(AF_INET, SOCK_DGRAM)`，bind `INADDR_ANY:9000`，阻塞 `recvfrom` → 每包 printf 一行 → 原样 `sendto` 回发件人。在电脑连过去的 ssh 会话里前台跑，所以每个回包同时还有一段 ssh 输出走同一个 Wi-Fi，下面的数据都是这个条件。
+- 电脑直接 ping Pi（Windows 自带 ping，1 s 一个，100 个）：0 丢，往返最小 3、平均 6、最大 39 ms。1 s 一个太稀，下面那种几秒长的卡顿碰不碰得上看运气，只能粗看。
+- 电脑到 Pi 的 UDP 源地址是 WLAN 的 10.224.43.96，没走 Bettbox 的 TUN；Windows 防火墙没拦回包。Pi 也 ping 得通电脑。
+- `tools/udp_probe.py`（agent 写）：单线程 select，按绝对时刻发 12 B 的包（序号 + 发出时刻），回来算往返；每秒一行（钟点、发、收、往返中位 / 最大、相邻回包最大间隔），结束打总结（丢、重复、端口不可达，往返最小 / 中位 / 最大，超过 50 / 100 ms 的个数，相邻回包最大间隔和超过 100 ms 的次数）。默认 `k1:9000`、50 Hz、60 s。
+  - Windows 上 select 的超时默认按 15.6 ms 的系统时钟取整：本机实测要 20 ms 实际 31 ms、要 5 ms 实际 15.4 ms；`timeBeginPeriod(1)` 以后是 20.6、5.1 ms。`time.sleep` 不受影响（5 ms 实际 5.4 ms）。脚本开头调了 `timeBeginPeriod(1)`。
+  - Windows 的 UDP socket 收到 ICMP 端口不可达（对端端口没人收）以后，下一次 recv 抛 `ConnectionResetError`（WSAECONNRESET），脚本数下来、第一次打提示（本机 127.0.0.1 上试过）。第 4 步 RM-Link 要测的“Pi 程序没开时会不会报错”就是这件事。
+- 第一次（11:47:43 起，50 Hz 60 s）：发 3000 收 3000，0 丢 0 重复；往返最小 4.4、中位 10.3、最大 107.7 ms，超过 50 ms 43 个、超过 100 ms 2 个；相邻回包最大间隔 117.3 ms，超过 100 ms 7 次。平常每秒往返最大 11~14 ms、回包间隔最大 22~24 ms；乱的是第 23~26 s、第 30~35 s 两段（约 11:48:05~09、11:48:12~18）：前一段每秒中位升到 25 ms，后一段中位照常 10 ms、每秒最大 90~108 ms。
+- 第二次（11:52:01 起，50 Hz 120 s），同时量两段单跳，按钟点对齐：
+  - Pi → 手机（网关 10.224.43.153）：`ping -D -i 0.02`（不用 root 也能 20 ms 一个），发 6211 收 6209，平均 2.8 ms，最大 234.9 ms。
+  - 电脑 → 手机：Windows 自带 ping 一秒才一个，用临时脚本调 `IcmpSendEcho`（不要管理员）50 Hz ping，每秒一行最大往返，平常 5~6 ms。脚本一次性的，没进仓库。
+  - 探针：发 6000 收 6000，0 丢；往返最小 4.0、中位 9.8、最大 289.8 ms，超过 50 ms 45 个、超过 100 ms 13 个；相邻回包最大间隔 302.5 ms，超过 100 ms 8 次。
+  - 120 s 里只有 11:53:43~48 这一段乱，三路同时乱：探针每秒最大 89~290 ms，电脑→手机 83~97 ms，Pi→手机 85~235 ms；其余每一秒三路的最大值都在 30 ms 以下。这 3 分钟里 NetworkManager 记的 wlan0 上次扫描（`LastScan`）一直是第一次开始前约 10 s 那次，没变过。
+  - 那一段 Pi→手机逐个看：约 0.4 s 停一次，共 13 次，每次 60~100 ms；停住时发出的几个 ping 到停止时一起回来（往返 95、73、49、26 ms，每个差一个发送间隔）。其中一次停了 235 ms，前面还丢了 2 个 ping；这一次电脑→手机同一秒最大只有 96 ms，多出来的约 140 ms 只在 Pi 这一跳上，原因没查。
+- 结论：
+  - 电脑→手机、Pi→手机两跳同一时刻一起停，公共的只有手机：多半是手机（热点）隔一阵就离开信道几秒（停约 0.1 s、回来约 0.3 s，来回十几次，像在扫描）。不是 Pi 的省电（电脑那一跳和 Pi 无关，也一起停），也不是电脑的后台扫描（Pi 那一跳也停）。
+  - 平常（这几段以外）往返中位约 10 ms，比 1 s 一个的 ping 平均 6 ms 高，原因没查。
+  - 对 C 板的影响：卡的那几秒里一次停 100 ms 上下，接成桥以后控制帧间隔会超过 100 ms，C 板会进无力几次、再自己恢复。量的 3 分钟里有 3 段（第一次 60 s 里两段、隔 7 s；第二次那段离前面约 5 分半，中间没量），多久来一段还不知道。
+  - 省电先不关：数据里看不出是它。235 ms 那次多出来的那部分只在 Pi 这一跳上，要排除它可以关了再测。
+- 网络打算换掉手机热点：手机用 USB 网络共享给新买的小主机，小主机开 Wi-Fi 当路由器（AP），电脑、Pi 都连它。电脑 ⇄ Pi 的包只过小主机的无线，不再经过手机的无线；手机只管外网，拔了局域网照样通。手机设置里没找到「WLAN 扫描」，不找了（扫描本来就是猜的，数据只能说明是手机的无线在停）。
+  - 小主机（已经买了，还没到手）：二手 J3455 ITX 板 + 4 GB + 128 GB，一个网口、USB 3.0，带无线网卡和两根外置天线。原来刷的飞牛，打算刷 Debian。
+  - 无线网卡是 Intel 的：卖家飞牛截图里的 MAC 前缀 CC:3D:82，systemd 的 OUI 库（`/lib/udev/hwdb.d/20-OUI.hwdb`）查是 Intel Corporate；首字节 0xCC 的 bit1 是 0，是出厂地址，不是随机 MAC。在卖家那里连 5 GHz 是 866 Mbps，说明是 2×2 的卡；具体型号不知道。
+  - Linux 下 Intel 的卡一般只能在 2.4 GHz 开 AP：5 GHz 信道被网卡标成 no IR（不许主动发射），当客户端能连 5 GHz，当 AP 开不了。打算：到手先 `iw list` 看「Supported interface modes」里有没有 AP、5 GHz 的信道带不带 no IR；5 GHz 开不了就先在 2.4 GHz 信道 6 开起来、三路量 10 分钟（电脑插网线，只有 Pi 那一跳在 2.4 GHz）；2.4 GHz 不够好再加一块 Linux 下能在 5 GHz 开 AP 的网卡（插 USB 的不用拆机，或者换掉里面那块，要先看插槽是 M.2 还是 mini PCIe），型号到时候再查。
+  - 2.4 GHz 挤不挤看地方，不看自己连几台：同一信道（和重叠的信道）上听得到的别人的网络、蓝牙、微波炉都抢同一段空中时间，Wi-Fi 发之前先听，信道上有人在发就等。2.4 GHz 互不重叠的只有 1、6、11 三个信道，穿墙又好，宿舍、教学楼里一般能听到很多网络。自己的流量很小（每秒一百来个小包），只占空中时间的百分之几。现在这里 Pi 扫的（`nmcli dev wifi list`）：2.4 GHz 只有 2 个网络（信道 1、11，信号 54%、59%），信道 6 空着；5 GHz 5 个（36、48 是手机热点、149 两个、153）。所以这里开 2.4 GHz 信道 6 多半够用，量了再定；换地方练（实验室、场地）先扫一下。电脑上 `netsh wlan show networks mode=bssid` 只列出了连着的手机热点一个，Windows 缓存的列表不能用。
+  - 电脑可以用网线直接插小主机的网口（小主机上网走 USB，网口空着），只剩小主机 → Pi 一跳无线。这样小主机上要把网口和 AP 桥在一起（同一个网段）：`k1` 这种短名的解析靠局域网组播，分成两个网段就过不去了。
+  - 小主机要注意（这几条决定它会不会也停）：无线网卡只当 AP，上网走 USB，就别再用它连别的 Wi-Fi，已存的 Wi-Fi 取消自动连接（同一块网卡一边当 AP 一边去扫描、连别的网，就会和手机一样停）；小主机、Pi 上的蓝牙不用就关掉（这类网卡的 Wi-Fi 和蓝牙共用 2.4 GHz 的射频，蓝牙在用时要分时间）；关掉热点“没设备时自动关闭”和系统睡眠。
+  - Pi 换网的顺序（Pi 只能经 Wi-Fi 连，弄错了就得接屏幕）：Pi 上只存了「vivo X200s」一个 Wi-Fi；ssh 会话里改网络要 sudo（`nmcli general permissions` 里 `settings.modify.system`、`network-control` 都是 auth）。手机热点先别关；小主机的 AP 起来以后，在 Pi 上 `sudo nmcli device wifi connect "<SSID>" password "<密码>"`（我自己敲），连上了原来的 ssh 会断，电脑也换到小主机的 Wi-Fi 再 `ssh k1`；连不上的话 NM 一般会自己连回手机热点。换完 IP 会变，`~/.ssh/config` 里按 IP 的那个 Host、这份笔记里的 IP 跟着改。
+  - 换好以后用同样的三路再量 10 分钟：探针，加上 Pi → 小主机、电脑 → 小主机各 50 Hz ping。
+- pi_bridge 里的 UDP 不用等换网络，现在的热点上就能写、能测（开工前先说打算怎么写）。
+- 2a 第一版（b0c7347）：`udp_open` 非阻塞 bind；run 里 poll 两个 fd，UDP 可读就 recvfrom、原样 sendto 回去。评审出的问题，必须改的三处我改了，剩下的 agent 改：
+  - `poll(pfd, 1, …)`：第二个参数是看数组的前几个，写 1 只看串口。`pfd[1].revents` 初始化成 0 以后 poll 不再碰它，UDP 那段永远进不去，包堆满接收缓冲区后被内核丢掉，电脑那边全丢。改成 2。
+  - socket 没设非阻塞。`man 2 poll` 的 BUGS 指到 `man 2 select` 的 BUGS：Linux 上 poll 报可读，接着的读照样可能阻塞，比如包到了、读的时候才核出校验和不对被丢掉（网卡没验过的 UDP 校验和，Linux 推迟到 recvfrom 才算）。阻塞的 socket 会接着等下一个包，整个循环卡住，串口不读、心跳不发。改成 `SOCK_DGRAM | SOCK_NONBLOCK`；recvfrom 返回 −1 且 errno 是 EAGAIN 时回去接着等（我改的时候只加了 SOCK_NONBLOCK，EAGAIN 还是 break 退出，agent 补的）。
+  - sendto 失败 break 退出：发送缓冲区满（非阻塞时是 EAGAIN）、Wi-Fi 断开（ENETUNREACH 之类）都是退出重启解决不了的。改成打一行接着跑。我改的时候把 `udp_tx_pkts++` 挪到了 if 外面，发失败也算，agent 挪进成功的分支；照 send_heartbeat 加的“只发了一部分”的判断删了：UDP 的 sendto 整包成功或整包失败，不会只发一部分，那个分支永远走不到。
+  - 小的（agent 改）：`udp_open` 打的 "listening on UDP 9000" 写死了端口，删了（`serial_open` 成功也不打）；socket 失败的分支里 `close(-1)` 删了；udp.h 自己 include `<stdint.h>`，udp.c 第一行 include `"udp.h"`（编译器拿定义对照声明，顺带查出头文件能不能单独编），`#include "stdint.h"` 删了；main.c 用的是 `sockaddr_in`（`<netinet/in.h>`）和 `recvfrom` / `sendto`（`<sys/socket.h>`），没用 `htons`，`<arpa/inet.h>` 换成 `<netinet/in.h>`，挪进系统头那组；变量 `b` 删了、`a` 改名 `n`；注释「bind 监听」改了（listen 是 TCP 的，UDP bind 完就能收）；CLion 新建文件自动加的 `Created by` 文件头删了（设置 → 编辑器 → File and Code Templates → Includes 里的 C File Header 模板加的）。
+  - 写对的：`socklen_t` 声明在块里，每次调用前都是 sizeof；recvfrom 返回 0 照常回一个 0 字节的包，没当成挂断；一次 POLLIN 只读一个包（poll 是水平触发，还有包会马上再醒）；收到就加、发成功才加；缓冲区 200 B 比最长的帧 189 B 大，第 3 步超长的包读出来至少 190 B，看得出来。
+- 2a WSL 上实测（按评审改完的那版；python 开一对 pty 当串口，本机 127.0.0.1 发包）：0 警告；30 个包原样回来；0 字节的包回 0 字节；300 B 的包回 200 B（截到缓冲区大小，recvfrom 不报错，截没截从返回值看不出来）；端口被占时打 `bind: Address already in use`、退出码 1；每秒那行 UDP 收 32 发 32。脚本一次性的，没进仓库。
 
 ### 第 3 步：接成桥——UDP ⇄ 串口透传
 
@@ -321,17 +381,20 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 
 ## 环境和硬件
 
-- 板子：Muse Pi Pro（K1，riscv64，8 核，8 GB），Bianbu 2.3.5（Ubuntu 24.04 底子），内核 6.6.63；gcc 13.2.0、cmake 3.28.3、git 2.43.0、Python 3.12.3，装了 gdb、strace 6.8。
+- 板子：Muse Pi Pro（K1，riscv64：8 核 SpacemiT X60，两簇各 4 核，最高 1.6 GHz，调速策略 performance，一直跑在 1.6 GHz；8 GB 内存，没有 swap；板载 64 GB eMMC，根分区 ext4 用了 12%），Bianbu 2.3.5（Ubuntu 24.04 底子），内核 6.6.63（PREEMPT，不是实时内核），开机进图形界面（labwc）；gcc 13.2.0、cmake 3.28.3、git 2.43.0、Python 3.12.3，装了 gdb、strace 6.8。
+- GPU（12-09 读的）：Imagination PowerVR，设备树 `imggpu@cac00000`（compatible `img,rgx`），驱动 pvrsrvkm 编进内核；K1 公开的规格写的是 BXE-2-32，板子上没读到型号字符串。用户态装了 img-gpu-powervr 24.2：EGL / OpenGL ES、Vulkan（`/etc/vulkan/icd.d/powervr_icd.json`）、OpenCL（`/etc/OpenCL/vendors/IMG.icd`）。`/dev/dri/renderD128` 是 root:render 660，ACL 只给了占着屏幕的 initer；feixue 不在 render、video 组，从 ssh 用不了（eglinfo 实测 Permission denied，退回 Mesa 的软件渲染 softpipe）。要用就 `sudo usermod -aG render,video feixue`，重新登录生效。Pi_Bridge 用不到。
 - Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑用短名 `k1` 解析（`k1.local` 在手机热点下每次要 30 多秒，见「开发流程」）。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
-- 网络：板子和电脑都连手机热点「vivo X200s」，IP 是 DHCP 分的（2026-12-07 板子 10.224.43.12，电脑 10.224.43.96）。板子上没装 ufw。
-- CH340（1a86:7523，ch341 驱动）→ `/dev/ttyUSB0`。
+- 网络：板子和电脑都连手机热点「vivo X200s」，IP 是 DHCP 分的（2026-12-07 板子 10.224.43.12，电脑 10.224.43.96）。板子上没装 ufw、`iw`。
+  - 12-09 读的：板子连的是热点的 5 GHz（信道 48，速率 270 Mbit/s，信号 90）。网卡是板载 RTL8852BS（SDIO），驱动 rtl8852bs v1.19.17。省电：NetworkManager 全局 `wifi.powersave = 3`（开），热点这条连接没单独设（`802-11-wireless.powersave` 是 0，用全局的）；驱动参数 `rtw_lps_mode=4`、`rtw_ips_mode=5`，含义没查。网口 end0 插着线、链路是通的，但没有地址。
+- 后台（12-09 读的）：负载一直是 2.00，是内核线程 vq0、vq1 常驻 D 状态（Linux 的负载把 D 状态也算进去），不是在占 CPU。自动更新开着（unattended-upgrades、apt-daily 两个定时器，每天更新列表、自动升级），走的是手机流量，后台装包时可能带来延迟尖峰，第 5 步长时间跑、第 6 步上车前考虑关掉。安装器 calamares 开机就在跑（占约 45 MB）：SDDM 自动登录系统用户 initer（`/etc/sddm.conf` 里 `User=initer`），跑 calamares 的 OEM 首次开机设置（`/etc/calamares/settings.conf` 里 `oem-setup: true`），就是 `D:\linux\notes.md` 说的 LXQt“开机引导”；12-04 刷机后没接显示器，还没走完，每次开机都会起来。fwupd 也在。ssh 由 ssh.socket 按需启动（ssh.service 本身是 disabled），重启后照样能连。
+- CH340（1a86:7523，ch341 驱动）→ `/dev/ttyUSB0`，接在板上 VL817 集线器的 USB 2.0 那半边，全速 12 Mbit/s。
 - C 板这一路：USART1（PA9 TX / PB7 RX），J30 4-pin，921600 8N1，DMA 接收、主循环读 NDTR。100 ms 收不到控制帧整车无力；急停锁存，只有急停帧 active=0 能解；只回 src 0 的心跳；不开上位机也每 50 ms 发 CAR_STATUS。
 - 流量：RM-Link 每秒发控制帧 0x0102 约 51 帧、RC_INPUT 0x0101 约 51 帧（C 板不处理、丢掉）、心跳 5 帧，急停时加发 ESTOP；进 C 板约 2.3 KB/s。C 板回 CAR_STATUS 20 帧/s + 心跳约 5 帧/s。
 
 ## 要实测的
 
 - CH340 在 Linux 上跑 921600：第 0 步 C 板 → Pi 读原始字节，3 s 60 帧、字节数正好对上、seq 连续；Pi → C 板 1c 验了（每 100 ms 一帧心跳，61 s 609 帧全回）。
-- Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量，第 5 步长时间跑。
+- Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量了，会：手机热点隔一阵有几秒一段的卡顿，一次停 60~100 ms、最长 235 ms，看着是手机自己，不是 Pi 的省电（见第 2 步记录）。打算换成小主机开 Wi-Fi 当路由器（手机 USB 共享上网给它，见第 2 步记录），换好再量；第 5 步长时间跑。
 - Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步。
 
 ## 参考

@@ -1,11 +1,10 @@
-//
-// Created by game on 2026/12/10.
-//
+#ifndef UDP_H
+#define UDP_H
 
-#ifndef PI_BRIDGE_UDP_H
-#define PI_BRIDGE_UDP_H
+#include <stdint.h>
 
-
-
+/* 打开 UDP socket，绑在本机所有地址的 port 上。等数据靠主循环的 poll，所以设成非阻塞。
+   成功返回 fd；失败打印原因，返回 -1 */
 int udp_open(uint16_t port);
-#endif //PI_BRIDGE_UDP_H
+
+#endif /* UDP_H */
