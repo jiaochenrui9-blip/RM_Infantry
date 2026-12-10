@@ -17,7 +17,8 @@
 - 第 3 步（接成桥）开工（12-10）：
   - 电脑这边 `tools/udp_probe.py --mode hb` 写好（agent 写）：发心跳帧、收 C 板回的算全程往返、数 CAR_STATUS。打包和 PROTOCOL.md 的心跳向量、RM-Link 的 `protocol.js` 逐字节对过；本机假 Pi 上各项计数都对，echo 模式回归过。
   - 顺带查到：从后台起的 Python 调了 `timeBeginPeriod(1)`，约 3 s 后 Windows 11 又按 15.6 ms 取整，探针已经加了 `SetProcessInformation` 关掉；第 2 步“回包最大间隔 33~35 ms”多半就是这个。
-  - pi_bridge 的转发：架构和分步定了（UDP → 串口按长度把关、不验 CRC；只改 main.c），我写第一版，写完 agent 加每秒那行和 UDP 间隔统计，再上板跑 3a。见第 3 步「架构和分步」。
+  - pi_bridge 的转发：架构和分步定了（UDP → 串口按长度把关、不验 CRC；只改 main.c），见第 3 步「架构和分步」。
+  - 3a 做完：第一版 ab57d58（两个方向的转发、对端、长度检查是我写的，评审里必须改的两处我改了），评审剩下的和每秒那行、UDP 间隔统计 agent 改完（9078fe5）；本机 WSL 用 pty 当串口、python 假 C 板测过坏包和 9 B / 189 B 边界帧。上板 60 s：电脑 ⇄ Pi 两个方向 0 丢，Pi 每秒那行和预计的一样，全程往返中位 15.2 ms（同时段 echo 10.7 ms）；“没回”的都是 C 板合并了成串到的心跳。热点卡顿那几秒，Pi 收包间隔有 5 秒超过 100 ms（C 板的超时）。细节见第 3 步记录「3a」。下一步 3b（边界包在板上再跑一遍；探针关了以后 sendto 报不报错，在板子回环上看）。
 
 ## 要做成什么样
 
@@ -405,6 +406,33 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - 从后台起的进程（agent 的 shell 里起的，没有窗口）调了 `timeBeginPeriod(1)`，select(1 ms) 前 3 s 实际中位 1.2 ms，之后一直是 15.5~15.7 ms。先调 `SetProcessInformation`（ProcessPowerThrottling，ControlMask 置 `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`、StateMask 0）再调 `timeBeginPeriod(1)`，10 s 里一直是 1.1~1.3 ms。探针加上了。在 PowerShell 窗口里前台跑会不会这样，没试。
   - 影响的只是发包节奏：50 Hz 的包落到 15.6 ms 的格子上，间隔变成 15.6 / 31.2 ms。往返照样准：等回包靠 socket 可读，包到了 select 马上返回（限制生效那几秒 echo 的往返还是 0.2 ms）。第 2 步的“回包最大间隔 33~35 ms”多半就是这个（见第 2 步记录）。
 - 下一步：pi_bridge 的转发（我写）。UDP → 串口要不要查包长，同日定了查长度、不验 CRC，见上面「架构和分步」。
+
+记录「3a」（2026-12-10）：
+
+- 第一版 ab57d58（我写）：对端存成两个 static（`last_received_peer`、`last_received_peer_len`），len 是 0 就是还没来过包，不另加标志；转发放在 run 里（on_frame 拿不到 udp_fd 和对端）；串口拆出一帧先 on_frame 再 sendto；UDP 包过了长度检查才记对端、写串口。
+- 评审：
+  - 我改的（ab57d58 里已经改过）：长度检查补上 `n == data_len + 9`；还没对端时 sendto 传的 addrlen 是 0，每帧报 EINVAL（WSL 试过），改成 continue。
+  - agent 改的（9078fe5）：
+    - 上下限各差一：`n > 9`、`n < 189` 把 9 B（data 空）和 189 B（data 180）两种合法帧挡掉了，改成 `n >= FRAME_OVERHEAD`、`n <= FRAME_MAX_LEN`。上限要单独查：只查包长 = data_len + 9 的话，data_len 181~191 的包（190~200 B，比 200 B 的 udp_buf 长、被截短的也算）也能过。
+    - write：原来 EAGAIN 不打（照着 read 写的），但 write 的 EAGAIN 是发送缓冲区满、这一帧丢了，要打；只写进去一部分没查（C 板收到半帧会接着往后收，把后面的帧吃掉），现在打一行、不补写。写进去的字节数记进每秒那行。
+    - sendto 失败每秒只打第一次 perror，次数在每秒那行。
+    - 心跳和往返的残留删干净（`send_heartbeat`、`hb_frames`、`rtt_*`、on_frame 里 HEARTBEAT 那段）；注释“Frame_Pack 里有长度上限”说的不是这里，换掉。
+  - 每秒那行（agent 写）：`串口 收 / 写 B  成帧 B  状态 N 帧  UDP 收 / 发 包  最大间隔 ms  没对端  长度不对  发失败  mode  flags`。yaw / pitch 没放，这一步用不到。最大间隔是这一秒里相邻两个 UDP 包的，跨秒的那一对算后一秒；时刻在 recvfrom 之后重新读，run 开头的 now 是 poll 之前读的。
+- 本机先测（WSL：pty 当串口，python 假 C 板每 50 ms 发一帧 CAR_STATUS、src 0 的心跳马上回 src 2，拆帧照 PcLink_RxByte；脚本一次性的，没进仓库）：
+  - hb 10 s：发 500 回 500；Pi 每秒串口收 1330、写 750 B，UDP 收 50、发 70，探针开之前没对端每秒 20。
+  - 另一个端口发 8 个该挡的包（空包、1 B、8 B、SOF 错、短 1 B、长 1 B、data_len 181 的 190 B、帧头写 data_len 191 的 300 B 被截成 200 B）：长度不对 8，串口一个字节没写，对端没换（0.5 s 里这个端口什么都没收到）。
+  - 再发 9 B、189 B、长度对但 CRC16 错的 15 B、9 B：串口写 222 B，假 C 板只丢了 CRC16 错的那 15 B，后面的 9 B 照收；之后的帧改发给这个端口。
+  - 探针退出以后 Pi 还往它的旧端口发，发失败 0。本机回环上内核一定会回 ICMP 端口不可达，所以至少在 WSL 的内核（6.18）上，没 connect 的 UDP socket 收到 ICMP 也不报错。
+- 上板（9078fe5，板上编译 0 警告），电脑 `udp_probe.py --mode hb` 60 s，跑了两次：
+  - 两边一起跑的做法：板上 `setsid timeout 80 ./build/pi_bridge /dev/ttyUSB0 921600 9000 > /tmp/bridge_3a.log 2>&1 < /dev/null &`，等日志有了第一行再开探针，跑完把日志取回来。第一次用 bash 的 coproc 在电脑上接 ssh 的输出，coproc 的管道传不进后台子 shell（`Bad file descriptor`），Pi 每秒那行只留下第一行，所以又跑了一次。
+  - 第一次：发 3000 回 2999、没回 1，坏包 0、对不上 0；往返 最小 8.2、中位 15.2、最大 41.0 ms；CAR_STATUS 每秒 20.0。
+  - 第二次：发 3000 回 2957、没回 43，坏包 0、对不上 0；往返 最小 8.8、中位 15.3、最大 310.8 ms，超过 100 ms 的 11 个；CAR_STATUS 每秒 20.0。
+    - Pi 平时每秒：串口收 1315~1345 B 全部成帧（1330 B，有一个心跳回复跨秒就差 15 B）、写 750 B，UDP 收 50、发 69~71，最大间隔 22~35 ms；探针开之前没对端每秒 20；全程长度不对 0、发失败 0。都和预计的一样。
+    - 79 行加起来：Pi 收 UDP 3000 包、串口写 3000 个心跳，电脑 → Pi 一个没丢；C 板回 2957 个，Pi 转出 2957 个、电脑收到 2957 个，Pi → 电脑也没丢。没回的 43 个全在连着的 6 s 里：那 6 s Pi 收包的最大间隔每秒 97~119 ms，包是成串到的，C 板只回了 257 个（6 s 共收 300 个），正好少 43 个，就是 C 板一个周期里收齐几个只回一个（见上面「记录（2026-12-10）」）。
+    - 那 6 s 是热点卡顿：Pi 收包间隔超过 100 ms 的有 5 秒（每秒只记最大的，次数至少 5）；电脑收回复的间隔最大 315 ms、往返最大 311 ms，比 Pi 这边的 119 ms 长，所以 Pi → 电脑这个方向也卡了，还卡得更久。换成 RM-Link 的控制帧，C 板这 6 s 里会判离线好几次。
+    - 探针退出后 Pi 每秒还往电脑的旧端口发 20 帧，17 s 发失败 0。经 Wi-Fi 时电脑不一定回 ICMP（第 2 步反方向 Pi 回的电脑就收不到），这次分不出是电脑没回还是内核不报，3b 在板子自己的回环上看。
+  - 同时段 echo（`~/study/udp/udp_echo`，20 s 1000 包 0 丢）：往返中位 10.7 ms，和第 2 步的 10.4 一样。全程中位 15.2 比它多约 4.5 ms，比预计的 13 ms（10.4 + 串口 2.75）多 2 ms 左右；第 1 步 Pi 自己量的串口往返是 1~4 ms，多出来的差在哪没细分。
+- 3a 做完。下一步 3b：边界包经 Wi-Fi 在板上再跑一遍（本机测过的那些）、换对端、探针关了以后 sendto 报不报错（板子回环）。
 
 ### 第 4 步：RM-Link 加「UDP → Muse Pi」
 
