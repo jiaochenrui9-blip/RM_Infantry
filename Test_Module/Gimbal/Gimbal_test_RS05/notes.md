@@ -195,7 +195,7 @@
 | `App/gimbal/gimbal_config.h` | `*_CAN_ID`（1、2，上位机里设）代替 `*_ESC_ID`；`*_ZERO_RAD`（rad）代替 `*_ECD_OFFSET`；电流限幅 1.0 A（约 0.67 N·m，和 GM6020 版的 5000 差不多）；速度环 Kp 0.004（GM6020 版 20 × 3/16384 × 0.741 / 0.67）；重力前馈单位是 A。`GIMBAL_YAW_DIRECTION` 2026-11-09 改成 −1（GM6020 版还是占位的 1）。2026-11-10 加了 `GIMBAL_YAW_FRICTION_FF`、`GIMBAL_YAW_VISCOUS_FF`（先给 0）和 `GIMBAL_YAW_FRICTION_BAND_DPS`（10°/s），Gimbal_test 没有。2026-11-22 加了 `GIMBAL_RAMP_ACCEL_DPS2`、`GIMBAL_YAW_INERTIA_KGM2`、`GIMBAL_PITCH_INERTIA_KGM2`，Gimbal_test 没有 |
 | `App/robot.c` | 一个 `RS05_Manager_t`（CAN1，yaw、pitch 都在上面）。顺序：`RS05_Manager_Init` → `Gimbal_Init` → `INS_Init` → `RS05_Manager_Start`。每周期 `RS05_Manager_SendAll`，之后离上次发 0x110 满 `CHASSIS_LINK_PERIOD_MS`（10 ms，按 tick 差判）就发一帧 0x110；接收回调把 CAN1 的帧交给 `RS05_Manager_ProcessRxFrame`。CAN2 不用、不启动。<br>2026-11-20 第 0 步加过时序测量（PC5 的 EXTI 回调、Robot_Loop 里的计数和计时），原样在提交 `d92bde5` 里，之后删了。<br>2026-11-21 第 1 步：`Robot_Loop` 有新 IMU 样本就跑，离上个样本超过 1500 µs 才按 tick 跑；`HAL_GPIO_EXTI_Callback`（PC5）调 `INS_GyroDrdy(TIM2 计数)`；TIM2 在 `Robot_Init` 最先启动。`robot.h` 只改了注释。Gimbal_test 还是按 tick 每 1 ms 跑。见「第 1 步：DRDY 当节拍」 |
 | `App/ins/ins.c`、`ins.h` | 2026-11-21 第 1 步：DRDY 中断里 `INS_GyroDrdy` 启动采样、记样本时刻；`INS_Update` 每个样本处理一次，dt 用相邻两个样本的时刻；温度按 tick 每 100 ms 读一次；多了 `INS_IsSampleReady`、`INS_GetSampleUs` 给 robot.c。Gimbal_test 还是每 1 ms 读一次最新样本、dt 写死 0.001 s、每 1 ms 读温度 |
-| `CMakeLists.txt` | 工程名 `Gimbal_test_RS05`；不编 DJI_Driver（6 个 .c 和 include 目录），编 `Shared/Devices/RS05/rs05.c` |
+| `CMakeLists.txt` | 工程名 `Gimbal_test_RS05`；不编 DJI_Driver（6 个 .c 和 include 目录），编 `Shared/Devices/RS05/rs05.c`<br>2026-12-12 加了 `Shared/Devices/JM/jm.c` 和头文件目录（不调用，链接时裁掉；Gimbal_test 没有），见最后一节 |
 | `Gimbal_test_RS05.ioc` | 工程名；CAN1 打开自动重发（`CAN1.NART=ENABLE`，`NART` 加进 `CAN1.IPParameters`）。生成的代码只有 `can.c` 里 `hcan1.Init.AutoRetransmission = ENABLE` 这一行不同。<br>2026-11-10 又打开了 CAN1 的自动离线恢复（`CAN1.ABOM=ENABLE`，`ABOM` 加进 `CAN1.IPParameters`）。原因：当天 C 板的 24 V 断过，CAN1 进了 BUS-OFF，没开 ABOM 时要复位 C 板才能恢复。CubeMX 6.15 命令行重新生成后，生成的代码只多了 `can.c` 的 `hcan1.Init.AutoBusOff = ENABLE` 一行，Drivers 的 1442 个文件 md5 都没变；ARM 0 警告，FLASH 38624 B / RAM 3144 B。日志里 5 条 ERROR 都是 CubeMX 用户目录里第三方包（PDSC）的版本不支持，和工程无关。<br>2026-11-20：PC5 改成 EXTI5（上升沿、下拉、优先级 5），加了 TIM2（1 MHz 时间戳），给第 0 步的 DRDY 计时用，Gimbal_test 没改。见「第 0 步」 |
 
 一样的：`Core/` 其余文件、`Drivers/`（只差换行符）、链接脚本、启动文件、`App/test_cmd/gimbal_test_cmd.*`（2026-11-09 多过一个测试用的模式 3，11-10 删了，又和 Gimbal_test 逐字节一样）。2026-11-21 起 `App/ins/ins.c/.h`、`App/robot.h` 也不一样了（第 1 步）。只有这边有的：`App/USB`（11-14）、`App/shoot`、`App/test_cmd/shoot_test_cmd.*`（11-15）。工作区里 `ins_config.h` 的加热 PI 是 0.3 / 0.03（Gimbal_test 和已提交的是 0.5 / 0.05），没提交。
@@ -1415,3 +1415,9 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 
 ### 要知道的
 - ESP-NOW 的 `main/frame.c`（`Frame_RxByte`）同日按同样的写法改了，两份又一样（见 ESP-NOW/notes.md 最后一节）。改拆帧规则时两处一起改。
+
+## 2026-12-12 CMake 编了 JM 备用驱动（不调用，固件逐字节没变）
+
+- CMakeLists 加了 `Shared/Devices/JM/jm.c` 和头文件目录 `Shared/Devices/JM`，写法同 Gimbal_test 编 rs05.c：不调用，`--gc-sections` 链接时裁掉。为的是 CLion 里能看到、能跳转 JM 的代码，jm.c 也按本工程的编译选项跟着编。
+- 全量编 0 警告；`.bin` 和加之前逐字节相同（text 75948 B），不用重烧。
+- JM 是 rs05 兼容镜像用不了时的退路。换过去：robot.c、gimbal.h、gimbal.c 里的 `RS05_` 换成 `JM_`、`rs05.h` 换成 `jm.h`（函数一一对应，gimbal.c 只读 `position_rad`、`velocity_rad_s`，两边同名）；在这之前要做的（JM 固件加指令超时、F405 改收 `0x301` 等）见 `RM_Infantry/notes.md` JM 那节「原生备用驱动」。

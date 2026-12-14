@@ -169,7 +169,8 @@ HAL_StatusTypeDef JM_Manager_Start(JM_Manager_t *manager)
     }
 
     /* 0x300~0x3FF 一起收：反馈 0x300+ID、状态 0x380+ID；夹在里面的 0x3C0+ID 是旧版编码器校准的上报，收进来也丢掉 */
-    status = CAN_Bus_ConfigStdIdMask(manager->hcan, filter_bank, 14U, (uint16_t)JM_ID_FEEDBACK, 0x700U);
+    status = CAN_Bus_ConfigStdIdMask(manager->hcan, filter_bank, 14U, (uint16_t)JM_ID_FEEDBACK,
+        0x700U);
     if (status != HAL_OK)
     {
         return status;

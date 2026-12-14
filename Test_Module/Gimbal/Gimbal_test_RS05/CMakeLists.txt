@@ -65,6 +65,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${SHARED_DIR}/Devices/DJI_Driver/dji_m3508.c
     ${SHARED_DIR}/Devices/DJI_Driver/dji_m2006.c
     ${SHARED_DIR}/Devices/DJI_Driver/motor_control.c
+    # JM 原生协议：本工程不调用（rs05 兼容镜像用不了时换用），链接时被裁掉
+    ${SHARED_DIR}/Devices/JM/jm.c
     ${SHARED_DIR}/Algorithm/PID.c
     ${SHARED_DIR}/Algorithm/user_math.c
     ${SHARED_DIR}/Algorithm/Attitude.c
@@ -90,6 +92,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
     ${SHARED_DIR}/Devices/RS05
     ${SHARED_DIR}/Devices/DJI_Driver
+    ${SHARED_DIR}/Devices/JM
     ${SHARED_DIR}/Devices/BMI088
     ${SHARED_DIR}/Devices/IST8310
     ${SHARED_DIR}/Algorithm

@@ -36,6 +36,7 @@ RM_Infantry/
 │   ├── Gimbal/Gimbal_test_RS05/ ← 云台测试工程的 RS05 版（2026-11-08），和 Gimbal_test 并列，只差电机这一层
 │   ├── Gimbal/HostTest_RS05/   ← RS05 版的主机测试：场景和 HostTest 共用，电机模型换成 RS05
 │   ├── Gimbal/RS05_test/       ← RS05 单电机测试（2026-11-09）：C 板 CAN1 只接一个 RS05，OpenOCD 读写，见其 notes.md
+│   ├── JM_test/                ← JM 单电机测试（2026-12-13）：C 板 CAN1 只接一个 YHorizon-JM（原生协议），OpenOCD 读写，见其 notes.md
 │   ├── CarSim/                 ← 整车主机仿真：云台板 + 底盘板真代码 + 整车模型，测各模式的配合（见其 README）
 │   └── Chassis/Chassis_test/   ← 底盘测试工程，进度见其 notes.md
 └── （以后）Infantry/            ← 合并工程
@@ -46,7 +47,7 @@ RM_Infantry/
 | 层 | 内容 | 位置 |
 |---|---|---|
 | BSP | 只封装 HAL 外设：can_bus；以后 USB 虚拟串口、SPI、UART、DWT | Shared/BSP |
-| Devices | 器件驱动：DJI 电机、BMI088、IST8310、RS05（2026-11-04 加；Gimbal_test_RS05 用它，Gimbal_test 编了但没调用）、JM（YHorizon-JM 驱动板原生协议，2026-12-12 加的备用，还没有工程编它）；以后 DR16 | Shared/Devices |
+| Devices | 器件驱动：DJI 电机、BMI088、IST8310、RS05（2026-11-04 加；Gimbal_test_RS05 用它，Gimbal_test 编了但没调用）、JM（YHorizon-JM 驱动板原生协议，2026-12-12 加的备用；Gimbal_test_RS05 编了但没调用）；以后 DR16 | Shared/Devices |
 | Algorithm | 与硬件无关：PID、user_math（限幅、角度回绕）、Attitude（Mahony 姿态解算）；以后斜坡等 | Shared/Algorithm |
 | Link | 板间通信：帧格式、打包 / 解包。chassis_link（云台板发底盘指令、底盘板收），两块板编译同一份 | Shared/Link |
 | App 模块 | gimbal（Gimbal_test 已有）、chassis；以后 shoot、ins、robot_cmd | 各工程 App/ |
@@ -120,8 +121,8 @@ RM_Infantry/
   - 应答（类型 2）的前 11 位是 0x080~0x0BF，比 0x110 和发给 RS05 的所有指令都优先。`AutoRetransmission = DISABLE` 时，C 板的帧和应答同时起步就会输掉仲裁、直接丢，所以换的那一路要在 .ioc 里打开自动重发：`CAN1.NART=ENABLE`（CubeMX 里 `NART` 这一项就叫 Automatic Retransmission，默认 `DISABLE`；2026-11-08 生成代码确认过）。
   - 过滤器用 CAN1 组 1、CAN2 组 15（can_bus.h 预留的），只收类型 2。F405 的 CAN2 也用组 15 收 yaw 的应答（只收不发，2026-12-04 起）。
   - F4 每路只有 3 个发送邮箱，RS05 每个电机每周期占一个。两个 RS05 加 0x110 正好 3 个；0x110 降到 100 Hz 以后只有发它的那个周期用满，C 板在这一路上再加周期帧要错开那个周期。
-- JM 驱动板原生协议（备用驱动 `Shared/Devices/JM`，还没有工程用，见最后 JM 那节「原生备用驱动」）：
-  - 标准帧，过滤器 CAN1 组 3、CAN2 组 17，收 0x300~0x3FF（反馈 `0x300+ID`、状态 `0x380+ID`；ACK `0x280+ID` 不收）。RS05_test 自己抓包用了 CAN1 组 3、4（全收），那个工程要接 jm.c 得挪开。
+- JM 驱动板原生协议（备用驱动 `Shared/Devices/JM`，只有单电机测试 JM_test 在用，Gimbal_test_RS05 编了没调用；见最后 JM 那节「原生备用驱动」）：
+  - 标准帧，过滤器 CAN1 组 3、CAN2 组 17，收 0x300~0x3FF（反馈 `0x300+ID`、状态 `0x380+ID`；ACK `0x280+ID` 不收）。RS05_test 自己抓包用了 CAN1 组 3、4（全收），那个工程要接 jm.c 得挪开；JM_test 抓包只用组 4（全部标准数据帧）。
   - 管理帧 `0x200+ID`、广播 DISABLE `0x200` 和大疆的控制帧、反馈重叠，不能和大疆电机挂同一路（大疆的反馈会被当成管理命令，里面有写 Flash、改节点号）。节点 16 的运控 ID 是 0x110，和板间帧相同，不用。
   - 一个电机一问一答，每帧 111~135 bit：云台两个 1 kHz 约 44%~54%（加 100 Hz 的 0x110 约 46%~55%）；底盘四个每 1 ms 发 2 个、轮流，也是约 44%~54%。这一路要开自动重发：电机的 `0x300` 比 Iq 指令优先。
 - 发射机构（还没写；按两个 M3508 摩擦轮 + 一个 M2006 拨弹盘算：0x200 + 3 帧反馈 = 4 帧标准帧/ms，约 44%~54%）要和云台电机分在两路：和两个 GM6020 加 0x110 放同一路约 89%~108%，和两个 RS05 放同一路约 97%~118%。云台用 GM6020、或者 RS05 留在 CAN1 时，发射机构放云台板 CAN2；RS05 挪到 CAN2 时，发射机构放 CAN1（加 0x110 约 56%~68%）。2026-11-04 盘点时按上面的帧长算的，0x110 按 1 kHz；降到 100 Hz 以后，含 0x110 的两个数（89%~108%、56%~68%）各少约 10%~12%。
@@ -237,7 +238,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-11-29 | `Link/pc_link.h` 加 `PC_LINK_ERR_MOTOR_OFFLINE`（CAR_STATUS err_code bit0，RM-Link 显示“电机离线”）。只有 Gimbal_test_RS05 编了它 | Gimbal_test_RS05 ARM Debug 0 警告；robot_cmd + pc_link 主机测试 73 项过；只接 C 板上板正常 |
 | 2026-12-04 | 只改注释：`Link/chassis_link.h` 帧格式的 DATA[6..7] 和 `CHASSIS_LINK_PERIOD_MS` 两处，写明 F405_Project 不用帧里的云台相对角（直接收 yaw RS05 的应答）。`Devices/RS05/rs05.c` 没改，F405_Project 开始编它（只收不发） | F405_Project 0 警告；Gimbal_test_RS05、Gimbal_test、Chassis_test 0 警告，`.bin` 和改前逐字节相同 |
 | 2026-12-07 | `Link/pc_link.c` 拆帧去掉 10 个状态的 enum 和 `pc_link_len`，只按已收字节数 `pc_link_pos` 拆：收齐 5 字节帧头校验 CRC8 和长度，收齐 len + 9 字节校验 CRC16；`PcLink_Resync` 改成在帧头后 4 字节里找 0xA5、memmove 到开头（不再递归喂回去）。行为、对外接口不变。只有 Gimbal_test_RS05 编了它 | Gimbal_test_RS05 ARM Debug 0 警告，FLASH 76392 → 76284 B，RAM 12128 → 12120 B；电脑上新旧两版喂同一串字节，每个字节后状态和结果都一致（定向 50 项、随机约 2.3 亿字节），8 种故意改坏的版本都报得出来；同日夜里烧了（发 CAR_STATUS 正常，和拆帧无关）；12-08 Pi_Bridge 1c 在板子上验了收帧：Pi 每 100 ms 发一帧心跳，61 s 609 帧全回（只收过干净的心跳帧，噪声、重同步只在电脑上验过） |
-| 2026-12-12 | 新增 `Shared/Devices/JM/jm.c/.h`：YHorizon-JM 驱动板原生协议的备用驱动，接口同 RS05，只用直接 Iq（设计见最后 JM 那节「原生备用驱动」）。`BSP/can_bus.h` 只改注释：过滤器分组加 JM（CAN1 组 3、CAN2 组 17）。还没有工程编 jm.c | jm.c 按 Gimbal_test_RS05 的编译选项单独编 ARM 0 警告，加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion -O2` 也是 0；Gimbal_test_RS05 改了 can_bus.h 以后全量重编 0 警告；主机仿真对资料包原样的原生 comm.c 87 项全过（`jm_test\tools\native_sim`）；没上板 |
+| 2026-12-12 | 新增 `Shared/Devices/JM/jm.c/.h`：YHorizon-JM 驱动板原生协议的备用驱动，接口同 RS05，只用直接 Iq（设计见最后 JM 那节「原生备用驱动」）。`BSP/can_bus.h` 只改注释：过滤器分组加 JM（CAN1 组 3、CAN2 组 17）。Gimbal_test_RS05 编了 jm.c 但没调用（CMakeLists 同日后来加的，链接时裁掉） | jm.c 按 Gimbal_test_RS05 的编译选项单独编 ARM 0 警告，加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion -O2` 也是 0；Gimbal_test_RS05 改了 can_bus.h 以后全量重编 0 警告；主机仿真对资料包原样的原生 comm.c 87 项全过（`jm_test\tools\native_sim`）；Gimbal_test_RS05 加上 jm.c 后全量编 0 警告，`.bin` 和加之前逐字节相同；没上板 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
 
@@ -245,6 +246,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 
 1. 已经写好、离车就能验（不写新代码）：
    - RS05 单电机上板：2026-11-09 起用 `Test_Module/Gimbal/RS05_test`，步骤见其 notes.md（原来的 `C:\Clion\RS05` 也还能用，但它不读类型 17 参数）。要 RS05、24 V；第 0 步设 ID 要上位机 + USB-CAN（2026-11-11：也可以用 RS05_test 的 `send` 发类型 7 改，见其 notes「改电机的 CAN ID」，还没试）。上电绝对角果园工程已经测过（第 5 节），不再卡 yaw 能不能用 RS05；第 7 步只确认类型 2 的角度也一样（2026-11-07 改）。
+   - JM 单电机上板：2026-12-13 起用 `Test_Module/JM_test`，步骤见其 notes.md。电机要烧原生镜像（node 1 现在的 `fw_dual_trip4` 就是）；要 JM 板、24 V，C 板接 24 V 或插 USB。
    - 单电机 + 拿在手里的 C 板：转 C 板，yaw 电机跟着转（Gimbal_test_RS05 模式 3，2026-11-09）。要 RS05、C 板、24 V。这也是第一次在真电机上闭环，C 板接 24 V 的话还是加热恒温第一次上板。步骤见 Gimbal_test_RS05/notes.md「单电机：yaw 跟着 C 板转」。2026-11-10 做完了（用户说差不多了）；之后模式 3 删了，工程改成上车的配置，上车步骤见 Gimbal_test_RS05/notes.md「上车」。
    - 两板通信验收（Gimbal_test/notes.md「板间通信」验收 1~3）。要两块 C 板，都要有 5 V（接 24 V 或插 USB）。底盘板也可以用 F405 板，但它只能接 24 V。
    - F405 底盘板上板验收（`F405_Project/notes.md`「上板验收」）：第 1、2 步时钟、STB 电平 11-09 用 OpenOCD 查过。现在是底盘程序（2026-11-11）：第 3 步接四个 C620（ID 1~4）看反馈，第 4 步和云台板通 0x110（F405 这头是 CAN2），之后按 Chassis_test 的上板步骤调底盘。要这块板、DAPLink、24 V、四个 M3508 + C620。
@@ -517,8 +519,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 打算的顺序（还没定）：
 1. PCAN 只读查电机里的固件配置：版本、能力位、Kt、减速比、电流和电压上限。（node 1 做完，见最后“12-11 实测”）
 2. 量：给 30 rad/s 看速度停在多少、母线多少伏；输出轴转一整圈看位置变化（6.283 还是 6.087 rad）；转 3 圈断电再上电看位置。（node 1 的转圈和断电重上做完；速度上限、终端电阻、其余几台的导出还没做）
-3. 底盘：上限约 20 rad/s 够不够和队里定。换的话用 c620 镜像接 F405，保留 100 ms 超时；F405 只改 `chassis_config.h`：减速比 19.2 → 7.75、`CHASSIS_WHEEL_MAX_RPM` 约 1500、`CHASSIS_CURRENT_LIMIT` 不超过固件限流（1 A 是 819），PID 先拿现在的试。
-4. 云台：改得最少的是烧补过 stride.c 的 rs05 镜像（见上面 rs05 那条），我们只改 `gimbal_config.h` 的中值、方向、PID。另一条是原生运控 + `Shared/Devices/` 新写驱动 + JM 固件加超时 + F405 收 yaw 改成 `0x300+ID`，改动多得多。（12-12 原生驱动写了备用的，只用直接 Iq、不用运控，见最后「原生备用驱动」。）
+3. 底盘：上限约 20 rad/s 够不够和队里定。换的话用 c620 镜像接 F405，保留 100 ms 超时；F405 改两个文件：减速比 19.2 → 7.75 在 `Infantry_Chassis.c` 的 `CHASSIS_MPS_TO_RPM`（用的是 `DJI_M3508_REDUCTION_RATIO`，不在 chassis_config.h 里）；`chassis_config.h` 的 `CHASSIS_WHEEL_MAX_RPM` 约 1500、`CHASSIS_CURRENT_LIMIT` 不超过固件限流（1 A 是 819），PID 先拿现在的试。
+4. 云台：改得最少的是烧补过 stride.c 的 rs05 镜像（见上面 rs05 那条，要补的是三处，见下面「控制方案」），我们只改 `gimbal_config.h` 的中值、方向、PID、前馈和 gimbal.c 的 `GIMBAL_KT_NM_PER_A`。另一条是原生运控 + `Shared/Devices/` 新写驱动 + JM 固件加超时 + F405 收 yaw 改成 `0x300+ID`，改动多得多。（12-12 原生驱动写了备用的，只用直接 Iq、不用运控，见最后「原生备用驱动」。）
 兼容镜像使能要求上电时没有“绝对位置未知”的警告（`Ready()` 里查 `SERVO_WARN_ABS_UNKNOWN`）：实测电机里的固件是单编码器编的，单编码器不置这个警告，所以不卡；自己编兼容镜像时 `BOARD_HAS_ENCODER2` 也要设 0。真正的问题换成了 yaw 上电不知道朝哪（见“12-11 实测”）。
 
 ### 驱动板不变、换本体要改什么
@@ -576,13 +578,22 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 
 结论：**node 1 双编码器能用。真断电 8 次（−11.5 ~ +9.5 rad，正着到 3 次、反着到 5 次）、复位 10 次（到 +11.4 rad），圈号全解对，yaw 上电不用摆正。** 余量偏薄：游标余数离限只剩约 0.03 圈号（见下），超了的表现是「多圈未建立」，不会解错圈。中间有一次 5 rad → 0.136 的“真断电”测错了电机（见下）。
 
-- 固件：开源 85ddac5 源码改 4 个文件，diff 在 `C:\Users\Lenovo\Desktop\jm_test\fw_changes_dual_trip4.diff`，源码 `jm_test\fw_src`，烧的是 `jm_test\fw_dual_trip4.bin`（53,820 B）。
-  - `board_config.h`：RS02 的 R/L（线间 0.527 Ω、273 µH）、Kt 0.111、减速比 7.75、`BOARD_HAS_ENCODER2` 1、游标齿数 **32/31**（实测，见下）、`CFG_COMMISSION_V_SCALE` 0.1、`CFG_COMMISSION_I_TRIP_A` 4.0。
+- 固件：开源 85ddac5 源码改 4 个文件，diff 在 `C:\Users\Lenovo\Desktop\jm_test\fw_changes_dual_tol45.diff`（trip4 那版是 `fw_changes_dual_trip4.diff`），源码 `jm_test\fw_src`。板上烧的是 `jm_test\fw_dual_trip4.bin`（53,820 B）；余数容差改 0.45 的 `fw_dual_tol45.bin` 编好了、还没烧，和 trip4 只差 4 个字节（`Foc_VernierRawAbs` 里的常数 0.40 → 0.45，`Commission_Handle` 报给上位机的容差 400 → 450），符号地址全一样，脚本里的变量地址照用。
+  - `board_config.h`：RS02 的 R/L（线间 0.527 Ω、273 µH）、Kt 0.111、减速比 7.75、`BOARD_HAS_ENCODER2` 1、游标齿数 **32/31**（实测，见下）、`CFG_COMMISSION_V_SCALE` 0.1、`CFG_COMMISSION_I_TRIP_A` 4.0、`CFG_VERNIER_RESIDUE_TOL` 0.45。
   - `foc_vernier.c`：TEETH1 > TEETH2 时圈号取反（`n = n ? 31 − n : 0`）。
-  - `config.h`、`commission.c`：上面两个校准参数，默认 1.0 和 2.1 A，别的板不变。
+  - `config.h`、`commission.c`：上面两个校准参数，默认 1.0 和 2.1 A；`config.h` 的余数容差加了 `#ifndef`，默认仍 0.40。别的板不变。
   - 编译：`cmake -S <fw_src>/firmware -B %TEMP%/jm_build_dual -G Ninja -DCMAKE_BUILD_TYPE=Release -DYFOC_BOARD=YH_JM -DCAN_PROTOCOL=v1 -DYFOC_FACTORY_TEST=OFF`，用 CLion 自带的 cmake / ninja 和 GNU Tools for STM32 13.3.1。原样源码编出来 53,740 B，和包里的 JM1-v1.bin（53,688 B）不逐字节一样。
   - 烧录（OpenOCD，参数同上面“读法”）：先读 TIMER0_CCHP（0x40012C44）bit15 POEN，桥开着就不烧；`reset halt` → `flash write_image erase <bin> 0x08000000 bin`（只擦镜像覆盖的页）→ `verify_image` → 整片 dump，对比 0x0803E800 起的参数页没变 → `reset run`。flash 大小探测失败、按 512 K 算，不影响，但不能整片擦。
 - **游标齿数是 32/31**（电机轴齿轮 32、第二个齿轮 31），和开源版反过来。手转输出轴约 4 圈（电机轴 30.5 圈），第二颗读数变化是电机编码器的 −1.0325 倍（32/31 = 1.0323）。第二个齿轮比电机轴转得快，`v + (N1/N2)·u` 随电机轴正转每圈减 1/31，圈号要取反；周期仍是 31 圈电机轴 = 4 圈输出轴。余数 r = frac(32u + 31v)（`CFG_ENC2_DIR` +1）半宽 0.29 圈号，主要是第二颗的二次谐波误差约 1.4°（磁铁和芯片对不正），和输出轴无关。数据 `jm_test\vernier_hand.txt`，分析脚本 `jm_test\tools\analyze_vernier.py`。
+  - 齿数靠数据分得开：手转那组电机轴走 30.47 圈、第二颗走 31.46 圈。开源 30/31 的第二个齿轮该比电机轴慢，只走 29.49 圈，差将近两圈。和 32/31 只差 0.1% 的 31/30（开源那对装反）、33/32 也排除得掉：去掉第二颗一、二次谐波和电机轴齿轮一次谐波再拟合，按 32/31 余数整段只漂 +0.008 圈号，按 31/30 漂 +0.99、33/32 漂 −0.98，剩余 RMS 都在 0.1 左右。第二颗二次谐波 1.27°。
+  - 这对齿轮不是开源那对，多半是 RS02 原装的（没拆开核对）：
+    - 开源 30/31 是作者自己那台关节配的：README 参数表写的是 WK4310H 无框电机 + 自制 8:1 行星，`board_config.h` 注释一样。齿轮是装配体里的单独零件，30 齿套在转子轴上；板子上只有两颗芯片，固件里的齿数只是编译常数。开源 README 的 CAD 图是剖视图，没有爆炸图。
+    - RS02 本身就标双编码器：官网产品页（搜索结果摘录）和经销商介绍页都写 2 个磁编码器，RS01 标的是单编码器。
+    - 7.75 = 31/4，配 32/31 正好 31 圈电机轴 = 4 圈输出轴，像是和减速比一起设计的。开源 8:1 配 30/31 是 3.875 圈输出轴，凑不上。
+    - 卖家固件把第二颗关了。齿轮要是卖家自己加的，不用就说不通；更像是换上 JM 板后按 30/31 解不出来，就关了。
+    - 核对方法：开后盖看齿轮固定在转子轴、后壳上还是板子上；电机轴上那个数出来应是 32 齿。
+    - 属实的话，其余几台 RS02 本体也是 32/31，开第二颗不用重测齿数，零偏和余量每台还要测。
+    - 第二颗对不正可能也是这么来的：JM 板第二颗是按开源 31 齿的位置放的（模数 0.5 时中心距 15.25 mm），RS02 齿轮的位置是灵足定的。32/31 若也是模数 0.5，标准中心距 15.75 mm，差 0.5 mm。模数没量过。
 - 编码器校准两次停在“超过试验相电流”：
   - 上位机给 YH_JM 的激励电压是按 WK4310（相电阻 5.16 Ω）定的：扫转 `vbus × 180 mV`、限到 4.4 V（约 0.85 A），验证方向 q 轴 2.2 V，测电阻 4.75 V。RS02 相电阻 0.263 Ω，4.4 V 是十几安。试验里 |ia|、|ib|、|ia+ib| 任一次采样过 2.1 A 就停（`Commission_Current`），所以固件里电压乘 0.1，扫转变成 0.44 V。
   - 乘 0.1 后还停，抓电流看：静止 1.72 A（和 0.44 / 0.263 对得上）；采样噪声每相 σ 0.12 A（1 LSB 0.04 A），ia+ib 算出的那相 σ 0.17 A；单次采样就判，2.1 A 只隔两三个 σ。电压不能再降：1.7 A 时转子落后磁场约 20° 电角（摩擦约 0.04 N·m 电机轴，加反电动势），降到 1 A 估计要落后 35° 以上，正反两次扫转的差会超上位机 66° 电角的限。所以 RS02 的试验上限改成 4 A（RS02 额定 7 Apk；板子自己的过流 30 A 不动）。
@@ -590,7 +601,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
   - 测电阻那步（`--commission identify`，4.75 V）没缩，在 RS02 上照样会停。现在用不到：没有电流环记录时默认增益和卖家标定的一样。
   - 抓电流的脚本 `jm_test\tools\capture_commission.cfg`：等校准状态进 PREPARE / RUN，连读状态、ticks、s_ia / s_ib、位置，约 280 行/秒。
 - 校准结果（`--commission encoder --commission-arm --commission-save`，回读一致）：14 对极，编码器方向 +1，转矩方向 +1，电角偏置 4.2995 rad，残差 P95 0.728 rad（限 1.05），**游标零偏 69/256**。卖家那两份记录 reserved 字是 0x177C（CRC 对），开源固件要求是 0，不认，上电是“等上位机”；保存时覆盖了其中一槽，原样在 `node1_flash_backup.bin` 里。
-- 游标余量：拿手转的单方向数据按 69/256 算，余数 −0.218 ~ +0.370，离 0.4 的限只剩 0.03；只用手转数据拟合是 89/256、±0.29。差的这 0.08 多半是第二个齿轮的齿隙（上位机正反两向都扫，手转只有一个方向）。超限的表现是上电“定圈 没成功”（置 `SERVO_WARN_ABS_UNKNOWN`），不会定错一圈（余数要过 0.5）。要多留余量：把 `CFG_VERNIER_RESIDUE_TOL` 放到 0.45，或者补第二颗的二次谐波。
+- 游标余量：拿手转的单方向数据按 69/256 算，余数 −0.218 ~ +0.370，离 0.4 的限只剩 0.03；只用手转数据拟合是 89/256、±0.29。差的这 0.08 多半是第二个齿轮的齿隙（上位机正反两向都扫，手转只有一个方向）。超限的表现是上电“定圈 没成功”（置 `SERVO_WARN_ABS_UNKNOWN`），不会定错一圈：误差在 0.4 ~ 0.6 之间拒收，过 0.6 才会错一圈（差 46.45°）。开源作者在 YH_JM 上实测 −0.37 ~ +0.33，取 0.40 是为了留 0.40 ~ 0.60 的拒收带（`config.h` 注释）。容差改成 0.45（`fw_dual_tol45`）：拒收前余量 0.08，误差过 0.55 才会错一圈，离实测最大值还有 0.18。另一条路是补第二颗的二次谐波，没做。
 - 测绝对角：`jm_test\tools\watch_position.py --reset`，轴停稳 3 s 自动 `reset run`，对比复位前后的位置；不加 `--reset` 就是等真断电。10 个位置（−10.5 ~ +11.4 rad，读数增大方向到 5 个、减小方向到 4 个，外加起点 1 个）：
   - 9 次复位前后差 ≤ 0.0022 rad，定圈都成功。
   - 1 次差 −0.2163 rad（−12.4°）。不是电机轴整圈（46.45°）的倍数，所以不是解码错，是那一两秒轴被转了：当时 24 V 是断的，电机自己动不了；轴不碰时连续复位 3 次，读数完全一样。
@@ -609,11 +620,82 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
   - 复位测不出的情况：第二颗真上电后一直读不出有效帧。`Mt6701_Decode` 对全零帧（数据线卡低也是全零）只在上一次有效角度紧邻零点时才收，还没读到过有效帧就一律不收，这样补定圈每次都跳过、永远补不上。
   - `jm_test\tools\diag_boot.py`（DAPLink 只接 GND / SWDIO / SWCLK，板子 24 V 供电，上电后运行）：先不停核读定圈标志、warning、位置、RCU_RSTSCK、补定圈时间戳在不在走；没定上圈就确认桥关着（POEN 0）后在 `Foc_VernierRawAbs` 入口设硬件断点，取 r0 / r1 两颗原始值按固件算法算余数；断点不来就看 `Servo_SampleVernier` 的返回值（第二颗读帧失败）。`--reset` 取完数后复位，看同一位置编码器不断电时能不能定上。解码函数拿手转数据核过（余数 −0.218 ~ +0.370，和之前一样）。
 - yaw 用起来：定圈成功时解出的是 4 圈输出轴里的绝对位置（取离零点最近的等价位置），4 圈是整数圈，折到 ±180° 在哪都对，小陀螺转多少圈都不影响上电朝向。上面 yaw 那条“朝前 + 取格”的补法用不着了。但没定上圈时固件按单圈走（输出轴只在零点 ±0.405 rad 内对），云台这边要看「多圈未建立」（warning bit4，原生协议状态 Byte7 bit4），报了就别信 yaw 角度。
-- 还没做：要不要加余量（`CFG_VERNIER_RESIDUE_TOL` 放到 0.45，或者补第二颗的二次谐波）；标零（朝前）；协议走原生 v1 还是补过的 rs05 镜像（rs05 镜像限流 1 A、角度 ±4π 钳住要补）；其余 5 台（底盘不需要多圈，按单编码器）；采样噪声 σ 0.12 A 对云台力矩平稳的影响。
+- 还没做：烧 `fw_dual_tol45` 后复测几次上电定圈；标零（朝前）；协议走原生 v1 还是补过的 rs05 镜像（rs05 镜像限流 1 A、角度 ±4π 钳住要补；12-12 定了走补过的 rs05，镜像编好了，见最后「补兼容镜像」）；其余 5 台（底盘不需要多圈，按单编码器）；采样噪声 σ 0.12 A 对云台力矩平稳的影响。
 
-### 2026-12-12 原生备用驱动 `Shared/Devices/JM`（主机仿真过；没有工程编它、没上板）
+### 2026-12-11 夜里 控制方案（只查了 JM 源码、定了倾向，没改代码、没烧）
 
-rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 驱动一样（一路 CAN 一个 manager，`JM_Register` → `JM_Manager_Start`，每 1 ms `JM_Manager_SendAll`，接收回调里 `JM_Manager_ProcessRxFrame`；模块用 `JM_SetCurrent(motor, enable, A)`、`JM_IsOnline`），只用直接 Iq（`0x4C0+ID`）。单位是输出轴的 A、rad、rad/s 和电机自己的正方向，方向、中值、限幅归用它的模块（原生电流上限 20 A，驱动只钳到这个数）。别的代码没动。
+- 谁闭环：电机只做电流环（直接给 Iq），角度环、速度环、前馈留在 C 板 / F405，和 RS05、C620 时一样。不用 JM 自己的速度 / 位置环和运控：IMU 模式的反馈在 C 板；JM 的外环只看电机编码器，还要每台在 yfoc-host 里整定；运控按 N·m，和 Kt 常数绑着（卖家固件填成 1.2，我们编的 0.111 也没拿实测力矩核过）。
+- 云台倾向补过的 rs05 镜像，原生 v1 备选。对比：
+  - 我们的代码：rs05 镜像下 rs05.c、gimbal.c、robot.c、F405 收 yaw 都不动，RS05_test、gimbal_watch.py 这些工具直接能用；原生要新写驱动、F405 改收 `0x300+ID`。
+  - 超时：兼容层自带（`comm_profile.c`：100 ms 没有有效指令就 `Comm_OnCanLoss` 关桥，之后要类型 3 重新使能，rs05.c 的使能序列会自己走）；原生没有，要往 comm.c 里加。
+  - 速度分辨率：rs05 回帧 ±50 rad/s 打 16 位，0.0015 rad/s（0.09°/s）；原生 `0x300` 是 int16 × 0.1 rad/s（5.7°/s）。编码器模式的速度环、yaw 摩擦前馈 ±10°/s 的过渡带用的都是电机速度，原生太粗。这是倾向 rs05 的主要原因。
+  - 负载：rs05 是扩展帧，两个电机 1 kHz 加 100 Hz 的 0x110 约 54%~65%（和现在一样）；原生约 46%~55%。
+  - 电流：兼容层 `CFG_DRIVE_I_LIMIT_A` 1 A（等于现在的 `GIMBAL_CURRENT_LIMIT`，RS02 上约 0.86 N·m）；原生 20 A。
+  - 兼容镜像里 yfoc-host 连不上（`Port/gd32f30x/can.c` 的硬件过滤器只开 rs05 那一个），板上按键改节点号也不跑（main.c 里 `Node_Service` 在 `#if !CFG_CAN_COMPAT` 里）。每台都是原生镜像下设节点号、做编码器校准，再按页烧兼容镜像（参数区保留）；要重新校准就换回原生。
+- rs05 镜像要补三处（stride.c、comm_profile.c，二十行左右）：
+  1. 类型 18：0x7005、0x7028 返回 `CMD_READ`（只回一帧），0x7006 取 Byte4~7 的 float 放进 `amps`、返回 `CMD_CURRENT`。
+  2. `ProfileReply` 角度先折到 ±4π 再打包（4π 是整圈，折了不影响 ±180°）。
+  3. 「多圈未建立」（`SERVO_WARN_ABS_UNKNOWN`）和没映射的故障在回帧里置故障位。原因：兼容层 `Ready()` 查到这个警告不让使能，但 rs05 回帧的故障位只映射欠压、过流、过温、编码器、未标定，没有它。不补的话云台当电机在线，一直走使能序列却不出力；F405 拿回退的单圈角度（差 11.61° 的整数倍）算跟随。置了故障位，两块板的 `RS05_IsOnline` 都是 0、各自 RELAX；RELAX 时 C 板发停止帧，电机关桥、没有指令，正好是 `Servo_LateSeed` 补定圈的条件（RUN、关桥、`s_cmd_valid` 0）。
+- 我们这边只改参数：方向（JM 的正方向不一定和 RS05 一样，手转重核）、中值（双编码器下每次上电一致，车上朝前读一次）、PID 和前馈（RS02 0.86 N·m/A、RS05 0.67，同样电流力矩约 1.28 倍；减速箱、转子不一样，摩擦、惯量重测）、gimbal.c 的 `GIMBAL_KT_NM_PER_A`（只用在加速度前馈）。
+- pitch：机械行程约 66°（−34.9° ~ +31.5°），比电机一圈对应的 46.45° 大。单编码器时零点标在靠自重停下的位置，上电在那附近读数就对，只有电机单独重启、pitch 还没落回去时会错；双编码器要先看那个位置游标解不解得出来，解不出就一直报多圈未建立、用不了。yaw 只能双编码器。
+- 底盘 c620 镜像（单编码器）：减速比在 `Infantry_Chassis.c` 的 `CHASSIS_MPS_TO_RPM`（`DJI_M3508_REDUCTION_RATIO` 19.2）→ 7.75；`CHASSIS_CURRENT_LIMIT` ≤ 819（1 A）；`CHASSIS_WHEEL_MAX_RPM` 约 1500（20 rad/s × 7.75 合 1480 转子 rpm）。c620 镜像超时（或上电）后要先收到本槽 0 才出力，这期间每 1 ms 的反馈照发，F405 看着在线；运动模式下 PID 一直给非零，那个轮子就一直没力，给一次 RELAX 才恢复（比如调试器暂停过 100 ms 以后）。JM 侧 CAN 丢帧 / bus-off 也一样，所以 c620 镜像也要补一处，见下一节。
+- 没量过：JM 的速度是 20 kHz 对编码器差分、500 Hz 二阶巴特沃斯（`foc_encoder.c`，`CFG_VEL_LPF_HZ`），静止噪声多大不知道（RS05 约 ±2.5°/s）。电流指令有斜坡 1000 A/s（`CFG_I_REF_SLEW_A_S`，1 A 要 1 ms），1 kHz 控制没影响。
+- 台架顺序（打算）：`fw_dual_tol45`（原生）先把上电复测做完（watch / diag 脚本的变量地址按原生 ELF 写死）→ 同一份源码编补过的 rs05 + 双编码器镜像，烧 node 1 → C 板烧 RS05_test 接 node 1：使能能走通（rs05.c 等应答只给 2 ms）、手转方向、正电流方向、停发 100 ms 无力 / 再发重新使能、静止速度噪声、断电重上 → 上车换 yaw（终端电阻先量）。
+
+### 2026-12-11 深夜 兼容镜像靠不靠谱（翻了说明和自带测试，主机仿真；fw_src 没改、没烧）
+
+结论：兼容层本身靠得住，但 rs05、c620 两个镜像都不能原样用，补完一共三十来行；补完以后比写原生协议省事，对我们也更稳。原生留作备选。
+
+- 作者验到哪：资料包 README「切换到其他 CAN 台架镜像」一节写明，2026-11-23 在单台空载 JM1（节点 3）上用 PCAN 验了九款兼容镜像的报文、正反小指令、停发关桥、重新握手；原厂主控互通、实际峰值电流、最坏关桥延迟、DJI 多机反馈负载都写着「仍需对应台架测量」。rs05 镜像的类型 18 写参数是作者故意关的（README 表里「18 写入及保存命令关闭」），不是漏了。
+- 代码：兼容层就 comm_profile.c（会话）、stride.c / dji.c（编解码）、profile.h，四百来行，全看过。会话逻辑齐：使能握手；100 ms 没有新指令关桥（查询类不续期）；JM 侧 CAN 丢帧或 bus-off 先关桥再重启 CAN，之后要重新握手；有故障、编码器不稳、母线低于 8 V、多圈未建立都不让使能、使能中出现就关桥。硬件过滤器只收发给本节点的帧（rs05：扩展帧低 8 位 = 节点号；c620：0x200 / 0x1FF），总线上别的帧进不来，不会把接收 FIFO 挤满。
+- 自带主机测试（`firmware/tests/profile_test.c`，CLion 的 MinGW 能直接编）：rs05 过；c620 在 fw_src 上挂在反馈转速那条断言（期望按减速比 8 算的 480 rpm，fw_src 是 7.75 得 465），拿原样源码编能过，不是代码问题。（12-12 期望值改成按常数算，见下一节。）
+- 主机仿真（`C:\Users\Lenovo\Desktop\jm_test\tools\compat_sim`，`bash build.sh`）：仓库里原样的 `Shared/Devices/RS05/rs05.c` 对 JM 原样的 comm_profile.c + stride.c，伺服、板子、CAN 打桩（同自带测试），每 1 ms 先跑一遍 JM 主循环再 `RS05_Manager_SendAll`；c620 按 F405 的发法（RELAX 发 0，运动时发速度环电流）。当时 `patched/` 是候选补丁（12-12 打进 fw_src 以后删了，仿真改成编原样和 fw_src 两份，见下一节）。结果：
+  - rs05 原版：RELAX 时有应答；一开闭环，类型 18 没人回，使能序列走不到类型 3，101 ms 后判掉线（车上就是云台一进闭环就掉线、锁 RELAX）；角度钳在 ±12.57。
+  - rs05 补了类型 18 和角度折返：5 ms 进入出力（4 帧使能序列）；C 板停发 150 ms，第 100 ms 关桥，恢复发送后 6 ms 重新出力；JM 侧 CAN 丢帧后 6 ms 重新出力（rs05.c 看应答里的状态位自己重走使能，不用改）；RELAX 时关桥、应答照回；13 rad 回 −12.13（±4π 循环，周期 8π）。但「多圈未建立」时 online = 1、永远不出力。
+  - 再补「多圈未建立置故障位」：故障位 0x20、online = 0；警告清掉（补定圈成功）后恢复在线，再使能 5 ms 出力。
+  - c620 原版：JM 侧 CAN 丢帧以后，主机一直发非零，200 ms 里一次都不出力，反馈照样 200 帧；主机停发 150 ms 后再发非零，也一直不出力；只有发过一次 0（RELAX）才恢复。补「新鲜的非零指令、Ready 时自动解锁」（comm_profile.c 四行，`CFG_C610 || CFG_C620` 才编）以后，两种情况都是下一帧就恢复，100 ms 超时关桥照旧。
+  - 仿真没覆盖：真实伺服（电流限幅、开桥延迟、斜坡）、CAN 时序和负载、JM 应答延迟、编码器 / 游标。这些要台架上测，原生协议也一样要测。
+- 补丁清单（12-12 已打进 fw_src，见下一节）：stride.c 类型 18（只认 0x7005、0x7028、0x7006，字节 2~3 要是 0，float 不是有限数就丢）、`WrapRange` 折 ±4π、`SERVO_FAULT_CURRENT_SENSE` 并进 bit1（三相电流）、多圈未建立并进 bit5（未标定）；profile.h 的 `ProfileState` 加 `warning`，comm_profile.c 填它；c620 自动解锁。
+- 两边都有的短板（RS05 现在也一样）：rs05.c 只发停止帧，从不发清故障（类型 4、Byte0 = 1）。JM 的欠压、过流、编码器、电流采样故障都是闩锁的，不清就一直离线，只能断电。母线掉到 8 V 以下 10 ms 而单片机没复位（比如供电接触不良）就会这样。以后在 RELAX 且有故障位时补发清故障。
+- rs05.c 按 ±12.57 解角度，固件按 4π（12.566）打包，差 0.03%，±4π 两头差约 0.2°，真 RS05 也一样，不急。
+- 和原生比：原生的 `0x300` 没有状态、故障位，故障和多圈未建立要另外轮询 GET_STATUS（`0x380` 只在新出现时主动报一次，C 板晚上电就收不到）；没有超时，要自己往 comm.c 加；速度分辨率 0.1 rad/s；我们要新写驱动、F405 改收 `0x300`、gimbal.c 换电机类型。补过的 rs05 镜像每帧应答都带状态和故障位，rs05.c 靠它自己恢复，这是倾向它的另一个原因。
+
+### 2026-12-12 补兼容镜像，编出 rs05（双编码器）和 c620（单编码器）两个镜像（主机测过；没烧）
+
+- 镜像在 `C:\Users\Lenovo\Desktop\jm_test`，都还没烧：
+  - `fw_rs05_dual.bin`（41,908 B）给云台 yaw、pitch：rs05 协议、双编码器。SHA256 `e6f8bb7471c0d3a139bdcb7ba748e983d8531bf1693349d56d0eda8dbb9df475`。
+  - `fw_c620_single.bin`（39,644 B）给底盘四个轮子：c620 协议、只用电机轴编码器。SHA256 `5521414ca5790a64fd367070689c0b446338aafd87621f750520b204bae34f3a`。
+  - 各有同名 `.elf`（查变量地址用）。资料包原版 rs05 是 41,548 B、c620 是 40,760 B。
+  - 源码 `jm_test\fw_src`；和资料包原样的全部差别（含 12-11 的 RS02 / 双编码器改动和自带测试的改动）在 `jm_test\fw_changes_compat.diff`。
+- 改了什么：
+  - `stride.c`（rs05 镜像）：
+    - 类型 18 只认三个参数：0x7005 run_mode、0x7028 canTimeout 只回一帧类型 2（超时还是固定 100 ms）；0x7006 iq_ref 取 Byte4~7 的 float（A），使能后直接给电流，没使能时只回帧。Byte2~3 不是 0、float 不是有限数就丢，不回帧。
+    - 回帧角度先折到 ±4π 再打包（`WrapRange`），和真 RS05 一样循环。
+    - 故障位：电流采样故障并进 bit1（和过流一起），多圈未建立并进 bit5（和未标定一起）。伺服的五个故障位（过温、过流、欠压、编码器、电流采样）现在都有对应，报了哪个主机都看到离线。
+    - stride.c 也是 cybergear 镜像的编解码，折返和故障位对它一样生效（不用、没编）。
+  - `profile.h` 的 `ProfileState` 加 `warning`，`comm_profile.c` 的 `Feedback()` 填 `Servo_GetWarning()`。
+  - `comm_profile.c`（只在 `CFG_C610 || CFG_C620` 时编）：没使能时收到新鲜的非零电流，`Ready()` 也满足，就算解锁。上电、超时、CAN 丢帧以后 F405 一直发非零也能恢复；100 ms 超时关桥照旧。
+  - `board_config.h`：`CFG_C620` 时 `BOARD_HAS_ENCODER2` 为 0，原生和 rs05 仍是 1。校准记录的格式不看这个开关（游标零偏是记录里的可选字段），底盘电机在双编码器的原生镜像下校准、再烧单编码器的 c620 镜像，记录照样认。
+  - 没动：兼容镜像的电流上限还是 1 A（`config.h` 的 `CFG_DRIVE_I_LIMIT_A`），台架先这样，上车要大再改。
+- 验证：
+  - 自带测试（`firmware\tests`，CLion 的 MinGW + CMake，`ctest`）11 项全过。
+    - 原样源码本来全过；12-11 改了 RS02 常数以后挂 5 项，都是期望值按 WK4310 写死的：c620 / c610 的转速按减速比 8；dm4310、hightorque 的力矩按 0.23 × 8；兼容模式 commission 那两条给 1 N·m，RS02 要 1.16 A，被 1 A 限住。改成按 `CFG_GEAR_RATIO`、`CFG_DRIVE_I_LIMIT_A` 算。
+    - c620 / c610「没握手的非零指令不出力」那几条按自动解锁改了（`SendUnarmed`）；rs05 加了类型 18、角度折返、两个新故障位的断言。
+  - 仿真（`jm_test\tools\compat_sim`，`bash build.sh`）现在编两份：orig（`orig/` 里是资料包原样的兼容层，对照）和 fwsrc（fw_src 现在的）。候选补丁那份（`patched/`、`compat_patch.diff`）删了。fwsrc 的结果和候选一样：
+    - rs05：5 ms 出力；C 板停发 150 ms，第 100 ms 关桥，恢复发送后 6 ms 出力；JM 侧 CAN 丢帧后 6 ms 出力；13 rad 回 −12.1365；多圈未建立时 fault 0x20、离线，警告清掉以后再使能 5 ms 出力。
+    - c620：JM 侧 CAN 丢帧、F405 停发 150 ms 以后，都是下一帧（1 ms）就恢复。
+  - 编译：同「开第二颗编码器」那条命令，换成 `-DCAN_PROTOCOL=rs05` / `c620`，输出在 `%TEMP%\jm_build_rs05`、`%TEMP%\jm_build_c620`。警告只有资料包 syscalls.c 的 24 个未用参数（原生也一样）。
+  - 原生 v1 用现在的源码重编，和 `fw_dual_tol45.bin` 逐字节一样，这次的改动不影响原生镜像。
+  - 镜像检查：rs05 到 0x0800A3B4、c620 到 0x08009ADC 结束，离参数区 0x0803E800 很远（链接脚本 FLASH 本来就只给 250 K）。rs05 里有游标的函数，`ProfileDecode` 里有 0x7006、0x7028；c620 里没有第二颗编码器的代码。
+- 烧之前要对的：
+  - 节点号：云台代码 yaw 是 ID 1、pitch 是 ID 2（`gimbal_config.h`；F405 也按 ID 1 收 yaw 应答），所以 node 1 做 yaw，pitch 那台设成 2。底盘电调 ID 1 前右、2 后右、3 后左、4 前左（`chassis_config.h`），c620 节点 1~4 对应 `0x200` 的四个槽，回 `0x201`~`0x204`。节点号在原生镜像下用 yfoc-host 设。
+  - 兼容镜像里 yfoc-host 连不上。`watch_position.py`、`diag_boot.py` 先拿 flash 开头和 `fw_dual_trip4.bin` 比，变量地址也是按原生 ELF 写的，换了兼容镜像要按新的 `.elf` 改。
+  - 烧法同「开第二颗编码器」那条：只擦镜像覆盖的页，烧完对比参数页没变。
+- 下一步（台架顺序同「控制方案」最后一条）：node 1 先烧 `fw_dual_tol45`（原生）复测上电定圈 → 烧 `fw_rs05_dual` → C 板烧 RS05_test 接 node 1：使能能不能走通（rs05.c 等应答只给 2 ms）、手转方向、正电流方向、停发 100 ms 无力 / 再发重新使能、静止速度噪声、断电重上。底盘那 4 台先在原生下设节点号、校准，再烧 `fw_c620_single`。
+
+### 2026-12-12 原生备用驱动 `Shared/Devices/JM`（主机仿真过；Gimbal_test_RS05 编了没调用；12-13 起 JM_test 在用，还没上板）
+
+rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 驱动一样（一路 CAN 一个 manager，`JM_Register` → `JM_Manager_Start`，每 1 ms `JM_Manager_SendAll`，接收回调里 `JM_Manager_ProcessRxFrame`；模块用 `JM_SetCurrent(motor, enable, A)`、`JM_IsOnline`），只用直接 Iq（`0x4C0+ID`）。单位是输出轴的 A、rad、rad/s 和电机自己的正方向，方向、中值、限幅归用它的模块（原生电流上限 20 A，驱动只钳到这个数）。Gimbal_test_RS05 的 CMakeLists 编了 jm.c、加了头文件目录（照 Gimbal_test 编 rs05.c：不调用，链接时裁掉；为的是 CLion 里能看、能跳转），别的代码没动。
 
 - 为什么只用直接 Iq：
   - 运控（`0x100+ID`，Kp = Kd = 0 就是纯力矩）按 N·m，和固件的 Kt × 减速比绑着（我们编的 0.111 × 7.75，1 N·m 约 1.16 A；卖家固件 Kt 填成 1.2，差约 10.8 倍）；直接 Iq 按 A，不受这个常数影响。
@@ -627,10 +709,11 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
 - 真要用之前（都没做）：
   - JM 固件加指令超时：原生没有，最后一条非零电流一直保持，C 板停在断点、死机、CAN 断了电机照样出力。
   - 云台 CAN1 现在只有两个电机和 0x110，没有大疆电机，能用（见第 4 节 JM 那条）；自动重发已经开了。
-  - gimbal.c 换成调 JM 的函数（接口一样），`GIMBAL_KT_NM_PER_A` 按 RS02；原生速度分辨率只有 0.1 rad/s，编码器模式的速度环、yaw 摩擦前馈要注意（本节开头原生协议那条）。云台离线就进 RELAX（两个都在线才算在线），RELAX 走 DISABLE，多圈未建立能自己补完再上线；多圈未建立时原生照样执行电流，靠的就是离线时不给。
+  - robot.c、gimbal.h、gimbal.c 里的 `RS05_` 换成 `JM_`、`rs05.h` 换成 `jm.h`（函数一一对应，gimbal.c 只读 `position_rad`、`velocity_rad_s`，两边同名），gimbal.c 的 `GIMBAL_KT_NM_PER_A` 按 RS02；原生速度分辨率只有 0.1 rad/s，编码器模式的速度环、yaw 摩擦前馈要注意（本节开头原生协议那条）。云台离线就进 RELAX（两个都在线才算在线），RELAX 走 DISABLE，多圈未建立能自己补完再上线；多圈未建立时原生照样执行电流，靠的就是离线时不给。
   - F405 收 yaw 改成收标准帧 `0x301`（现在收 RS05 的扩展帧，组 15）。
 - 验证：
   - ARM 编译（Gimbal_test_RS05 的选项 `-Wall -O0 -g3`）0 警告；加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion -O2` 也是 0（rs05.c 用同样的选项也是 0）。text 1576 B（-O0）、828 B（-O2）。
+  - 加进 Gimbal_test_RS05 的 CMake（不调用）后全量编 0 警告；`.bin` 和加之前逐字节相同（text 75948 B），jm.c 全被 `--gc-sections` 裁掉。
   - 主机仿真 `C:\Users\Lenovo\Desktop\jm_test\tools\native_sim`（`bash build.sh`，CLion 的 MinGW）：C 板这边是仓库里原样的 jm.c，电机那边是资料包原样的原生 `comm.c`，4 个节点各编一份（外部函数加节点前缀）；伺服层照 servo.c 的条件打桩（直接 Iq 收下的条件、DISABLE 关桥清目标、补定圈的条件），CAN 照 GD32 端口的硬件过滤和 16 格接收队列，C 板每 1 ms 3 个发送邮箱。87 项全过：
     - 云台两个电机上电不出力：前三帧 GET_STATUS(0)、DISABLE(1)、GET_FEEDBACK，第 3 ms 在线；1 s 里 GET_FEEDBACK 989 次、问状态 10 次，全有应答；总线 4 帧/ms。
     - 出力 / 不出力：每条 Iq 都执行、都回 `0x300`，问状态那一轮电机保持上一条；DISABLE 发一次执行一次。随机切 500 次（每段 1~7 ms），改完第 2 ms 起电机状态都对，DISABLE 250 次没有被缓存吞掉的。
@@ -642,3 +725,11 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
     - 3 个邮箱满 10 ms、其间改成不出力、问状态也到点：腾出来先补问状态、再 DISABLE（Sequence 连着），执行一次。
     - 电机重启：多圈已建立时下一条 Iq 就接着出力；多圈未建立时主动上报当拍离线，C 板接着给电流就一直补不上，改成不出力后补完、再上线。
     - 没覆盖：真实伺服（开桥延迟、电流斜坡）、CAN 仲裁和时序、电机应答延迟。
+- 单电机上板用 `Test_Module/JM_test`（2026-12-13 建，见其 notes.md）：C 板 CAN1 只接一个 JM，用的就是这份驱动；另外收全部标准帧、能发任意一帧，脚本经它发管理帧（DEVICE_INFO、CURRENT_CONFIG、CURRENT_STATE、CLEAR_FAULT、扫节点号）。主机仿真固件 63 项、脚本经假 OpenOCD 29 项全过。原生没有指令超时，这个工程也一样：停 C 板前先关。
+  - 2026-12-13 上板（node 1，原生 `fw_dual_trip4`）：通信、状态正常；0.1 A 不转（`iq` 实测 Iq 约 0.1 A，电流环是好的），0.3 A 起转，静摩擦在 0.1~0.3 A 之间（输出轴约 0.09~0.26 N·m）。
+  - 方向：正电流、正速度、角度变大同号；从输出轴那面看逆时针为正，和 RS05 相反。rs05 镜像用的是同一个伺服位置、速度，打包没取反，方向也一样。
+  - 正方向由相线接法定（位置 = 编码器原始角 × 校准记录的 `encoder_dir`，和编码器芯片怎么装无关），别的几台装车前各核一次。
+  - 方向照 RS05 放在 gimbal.c（`GIMBAL_YAW_DIRECTION`、`GIMBAL_PITCH_DIRECTION`），JM 驱动不管方向。装法不变的话换 JM 时两个都取反（yaw −1 → +1、pitch +1 → −1），推出来的，装好后以手转为准。见 JM_test/notes.md「上板记录」。（后来定了云台不用 RS02，这条用不上，见本节最后。）
+  - 手转一整圈 −0.0201 → +6.2507 rad，差 6.271 rad（2π 差 0.2%，手转误差）：固件里的减速比 7.75 对（还是 8 的话一圈读 6.087）。
+  - 底盘那四台 RS02 + JM 也测过，都正常，和 node 1 一样（0.3 A 左右起转，方向相同）。四台的节点号、固件没记。
+  - **云台不用 RS02**（定了），以后打算换开源那款原电机（资料包 README：WK4310H 无框电机 + 自制 8:1 行星；资料包镜像的常数本来就是按它编的：减速比 8、Kt 0.23、游标 30/31）。RS02 + JM 只留给底盘。前面按 RS02 装云台写的打算（用哪种镜像、方向宏、pitch 上电绝对角等）到时候按新电机重来；方向、起转电流、一圈多少 rad 用 JM_test 重测。
