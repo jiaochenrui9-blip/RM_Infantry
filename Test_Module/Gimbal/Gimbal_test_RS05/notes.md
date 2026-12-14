@@ -1421,3 +1421,4 @@ python C:/Project/RM_Infantry/Test_Module/Gimbal/Gimbal_test_RS05/tools/yaw_fric
 - CMakeLists 加了 `Shared/Devices/JM/jm.c` 和头文件目录 `Shared/Devices/JM`，写法同 Gimbal_test 编 rs05.c：不调用，`--gc-sections` 链接时裁掉。为的是 CLion 里能看到、能跳转 JM 的代码，jm.c 也按本工程的编译选项跟着编。
 - 全量编 0 警告；`.bin` 和加之前逐字节相同（text 75948 B），不用重烧。
 - JM 是 rs05 兼容镜像用不了时的退路。换过去：robot.c、gimbal.h、gimbal.c 里的 `RS05_` 换成 `JM_`、`rs05.h` 换成 `jm.h`（函数一一对应，gimbal.c 只读 `position_rad`、`velocity_rad_s`，两边同名）；在这之前要做的（JM 固件加指令超时、F405 改收 `0x301` 等）见 `RM_Infantry/notes.md` JM 那节「原生备用驱动」。
+- 2026-12-14 照上一条复制出了 `Test_Module/Gimbal/Gimbal_test_JM`（本工程没动），本体按 WK4310H + 8:1 算，见其 notes.md。

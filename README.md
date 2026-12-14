@@ -7,12 +7,13 @@ RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板�
 - `Shared/BSP/`：CAN 等硬件抽象与通信封装。
 - `Shared/Devices/`：DJI 电机、BMI088 和 IST8310 驱动。
 - `Shared/Algorithm/`：PID、数学工具与姿态解算。
-- `F405_Project/Chassis_test/`：F405 底盘主控固件，两个并列工程：`Chassis_3508`（四台 C620 + M3508，车上现在用的）和 `Chassis_JM`（底盘电机换成 YHorizon-JM 驱动板用的，从 Chassis_3508 复制，电机层待改）。
+- `F405_Project/Chassis_test/`：F405 底盘主控固件，两个并列工程：`Chassis_3508`（四台 C620 + M3508，车上现在用的）和 `Chassis_JM`（底盘电机换成 YHorizon-JM 驱动板用的：从 Chassis_3508 复制，电机层已换成 JM 原生协议，还没上板）。
 - `Power/`：STM32F103 + INA228 功率计及单 M3508 速度测试，接线和验证记录见 [Power 说明](Power/README.md)。
 - `ESP-NOW/`：一对经典 ESP32 的无线串口固件（ESP-IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接云台 C 板），说明见 [ESP-NOW 笔记](ESP-NOW/notes.md)。
 - `Upper_Computer/`：控制上位机 RM-Link（Electron），帧格式见 [PROTOCOL.md](Upper_Computer/docs/PROTOCOL.md)。
 - `Tuner_Computer/`：调参上位机 RM-Tuner（Python 本地服务 + 网页），用法见 [RM-Tuner 说明](Tuner_Computer/README.md)。
 - `Test_Module/Gimbal/Gimbal_test_RS05/`：整车使用的 C 板云台固件。
+- `Test_Module/Gimbal/Gimbal_test_JM/`：云台电机换成 YHorizon-JM 驱动板用的（从 Gimbal_test_RS05 复制，只换电机层），还没上板。
 - `Test_Module/Gimbal/Gimbal_test/`：基于 STM32F407IGH6 的云台测试工程，包含 CubeMX 配置、应用代码和 CMake 工程。
 - `Test_Module/Chassis/Chassis_test/`：C 板版底盘测试工程。
 - `硬件资料/`：开发板、电机、传感器等参考资料。
@@ -56,5 +57,6 @@ Power 工程也使用 Debug 预设，输出 `Power/build/Debug/Power.elf`，下�
 
 - 2026-12-04：修正公共 CAN 过滤器注释中的标准 ID 移位说明，固件逻辑未变。六个 ARM Debug 工程全量编译通过，均为 0 警告。RS05 云台的 `.clangd` 从 `build/Debug/compile_commands.json` 读取编译选项，`App/robot.c` 的 clangd 检查为 0 错误。未烧录、未上板。
 - 2026-12-13：F405 底盘工程从 `F405_Project/` 挪到 `F405_Project/Chassis_test/Chassis_3508`（`.ioc`、CMake 工程名跟着改），并复制出 `Chassis_JM`。两个工程 ARM Debug 全量编译 0 警告，`.bin` 都和挪动前逐字节相同，CubeMX 按新 `.ioc` 重新生成的代码也没变；车上的固件不用重烧。
+- 2026-12-14：新增 `Test_Module/Gimbal/Gimbal_test_JM`，从 `Gimbal_test_RS05` 复制，云台电机换成 YHorizon-JM（原生协议），按电流算的参数按力矩常数换算。ARM Debug 全量编译 0 警告；未上板。上板前 JM 固件须加指令超时，整车使用前 F405 须改为接收 JM 的 yaw 反馈。
 
 构建输出、IDE 本地状态和历史备份不纳入版本管理；第三方驱动及硬件资料的权利属于各自权利人。
