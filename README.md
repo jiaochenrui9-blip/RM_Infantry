@@ -7,7 +7,7 @@ RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板�
 - `Shared/BSP/`：CAN 等硬件抽象与通信封装。
 - `Shared/Devices/`：DJI 电机、BMI088 和 IST8310 驱动。
 - `Shared/Algorithm/`：PID、数学工具与姿态解算。
-- `F405_Project/`：F405 底盘主控固件。
+- `F405_Project/Chassis_test/`：F405 底盘主控固件，两个并列工程：`Chassis_3508`（四台 C620 + M3508，车上现在用的）和 `Chassis_JM`（底盘电机换成 YHorizon-JM 驱动板用的，从 Chassis_3508 复制，电机层待改）。
 - `Power/`：STM32F103 + INA228 功率计及单 M3508 速度测试，接线和验证记录见 [Power 说明](Power/README.md)。
 - `ESP-NOW/`：一对经典 ESP32 的无线串口固件（ESP-IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接云台 C 板），说明见 [ESP-NOW 笔记](ESP-NOW/notes.md)。
 - `Upper_Computer/`：控制上位机 RM-Link（Electron），帧格式见 [PROTOCOL.md](Upper_Computer/docs/PROTOCOL.md)。
@@ -25,8 +25,8 @@ RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板�
 - 底盘用的云台相对角不取 `0x110` 里的值：yaw RS05 和 F405 的 CAN2 在同一路上，F405 直接接收 yaw 每 1 ms 一帧的应答自行计算，20 ms 收不到即进入无力模式。yaw 的 ID、方向、中值只在 `Gimbal_test_RS05` 的 `gimbal_config.h` 里保存一份，修改后两块板都要重新编译、烧录。
 - 云台 C 板的 4-pin 串口（外壳丝印 UART2，即 USART1：PA9 TX、PB7 RX）以 921600 8N1 接车端 ESP32（GPIO16 RX、GPIO17 TX），经 ESP-NOW 与插在电脑上的桥端 ESP32 按帧透传上位机的帧。C 板 100 ms 收不到控制帧即整车无力。
 - RS05 云台使用板载 BMI088 的 INT3 → PC5 数据就绪信号启动 DMA 采样，TIM2 以 1 MHz 计时；每个新样本触发一次控制，超过 1.5 ms 没有新样本时按系统 tick 兜底运行。
-- 底盘 F405 的 CAN1 接四台 C620 + M3508。底盘插座和调试口脚位见 [F405 底盘说明](F405_Project/README.md)，整车供电见 [电源树](docs/整车电源树.svg)。
-- F405 第二版网表中 CAN1 的 2-pin 插座为 1 CANH、2 CANL，与第一版相反。实物接线前须核对，差异见 [第二版板子笔记](F405_Project/notes.md#2026-11-17-第二版板子网表-405板子的网表_v2enet)。
+- 底盘 F405 的 CAN1 接四台 C620 + M3508。底盘插座和调试口脚位见 [F405 底盘说明](F405_Project/Chassis_test/Chassis_3508/README.md)，整车供电见 [电源树](docs/整车电源树.svg)。
+- F405 第二版网表中 CAN1 的 2-pin 插座为 1 CANH、2 CANL，与第一版相反。实物接线前须核对，差异见 [第二版板子笔记](F405_Project/Chassis_test/Chassis_3508/notes.md#2026-11-17-第二版板子网表-405板子的网表_v2enet)。
 
 ## 编译与烧录
 
@@ -38,7 +38,7 @@ cmake --preset Debug
 cmake --build --preset Debug --clean-first
 ```
 
-输出为 `build/Debug/Gimbal_test_RS05.elf`。底盘在 `F405_Project` 下用同一套命令构建，输出 `build/Debug/F405_Project.elf`。将 DAPLink 接到对应板子的 SWD 口，再在 CLion 的 OpenOCD 下载配置中选中对应 ELF，运行下载。
+输出为 `build/Debug/Gimbal_test_RS05.elf`。底盘在 `F405_Project/Chassis_test/Chassis_3508`（JM 版是同级的 `Chassis_JM`）下用同一套命令构建，输出 `build/Debug/Chassis_3508.elf`（`Chassis_JM.elf`）。将 DAPLink 接到对应板子的 SWD 口，再在 CLion 的 OpenOCD 下载配置中选中对应 ELF，运行下载。
 
 Power 工程也使用 Debug 预设，输出 `Power/build/Debug/Power.elf`，下载配置选择 STM32F1 目标。该测试固件收到 ID1 电机有效反馈后会按目标转子 1000 RPM 控制，接线、参数和下载命令见 [Power 说明](Power/README.md)。
 
@@ -55,5 +55,6 @@ Power 工程也使用 Debug 预设，输出 `Power/build/Debug/Power.elf`，下�
 - 2026-12-04：F405 底盘改为在 CAN2 上直接接收 yaw RS05 的应答计算云台相对角。F405 底盘、两版云台及 C 板底盘测试工程全量编译无警告，两版云台和 C 板底盘测试工程的 `.bin` 与改动前逐字节相同；接收、换算和超时逻辑已用临时主机测试程序验证（未入库）。本版未烧录、未上板，F405 须重新烧录，云台 C 板无须重烧。
 
 - 2026-12-04：修正公共 CAN 过滤器注释中的标准 ID 移位说明，固件逻辑未变。六个 ARM Debug 工程全量编译通过，均为 0 警告。RS05 云台的 `.clangd` 从 `build/Debug/compile_commands.json` 读取编译选项，`App/robot.c` 的 clangd 检查为 0 错误。未烧录、未上板。
+- 2026-12-13：F405 底盘工程从 `F405_Project/` 挪到 `F405_Project/Chassis_test/Chassis_3508`（`.ioc`、CMake 工程名跟着改），并复制出 `Chassis_JM`。两个工程 ARM Debug 全量编译 0 警告，`.bin` 都和挪动前逐字节相同，CubeMX 按新 `.ioc` 重新生成的代码也没变；车上的固件不用重烧。
 
 构建输出、IDE 本地状态和历史备份不纳入版本管理；第三方驱动及硬件资料的权利属于各自权利人。

@@ -17,7 +17,7 @@ HEADER_PATHS = {
     "gimbal_config.h": "Test_Module/Gimbal/Gimbal_test_RS05/App/gimbal/gimbal_config.h",
     "shoot_config.h": "Test_Module/Gimbal/Gimbal_test_RS05/App/shoot/shoot_config.h",
     "ins_config.h": "Test_Module/Gimbal/Gimbal_test_RS05/App/ins/ins_config.h",
-    "chassis_config.h": "F405_Project/App/chassis_config.h",
+    "chassis_config.h": "F405_Project/Chassis_test/Chassis_3508/App/chassis_config.h",
 }
 
 

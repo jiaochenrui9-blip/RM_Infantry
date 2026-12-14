@@ -1,8 +1,9 @@
-# F405_Project 笔记（底盘主控，队友打的 F405 板）
+# Chassis_3508 笔记（F405 底盘主控 + 四个 M3508；原来的 F405_Project）
 
+> **2026-12-13 起这个工程在 `F405_Project/Chassis_test/Chassis_3508`**（原来就是 `F405_Project/` 本身），`.ioc`、CMake 工程名改成 Chassis_3508，ELF 是 `build/Debug/Chassis_3508.elf`。同级的 `Chassis_JM` 是从这里复制的，给底盘电机换 YHorizon-JM 驱动板用，见它的 notes.md。板子的硬件（网表、引脚表、STB、上板记录）只记在这里。下面 12-13 以前的记录里写的 `F405_Project/...` 路径都是挪之前的，见最后一节。
 > 和 `Test_Module/Chassis/Chassis_test`（C 板版）并列：CubeMX 这一层（.ioc、Core、启动文件、链接脚本）按这块板改，App 用 Chassis_test 的底盘代码。**2026-11-11 起跑的是底盘程序**：底盘模块三个文件和 Chassis_test 一样，`robot.c` 按整车接线把两路 CAN 对调了（电机 CAN1、板间 CAN2），见「现在跑的：底盘程序」。中间（11-09~11-11）跑过 M2006、四个 M3508 的上板测试。
 > 底盘本身的进度、接口、上板步骤、容易错的地方都以 `Chassis_test/notes.md` 为准，这里只记这块板的硬件和与 C 板版不一样的地方。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-04 CAN2 加了 yaw RS05 的过滤器（组 15），云台相对角改成用 yaw 每 1 ms 的应答自己算，不再用 0x110 里那个 10 ms 才更新的角；yaw 20 ms 没应答或报故障就 RELAX；CAN2 上那个没有电机的大疆 manager 删了。0x110 格式没变，云台板固件没变。ARM 0 警告（FLASH 65344 B），主机检查 19767 项过；没烧、没上板，见最后一节。2026-11-29 提交了 2026-11-24 改的 CAN1 位时序（还是 1 Mbps，采样点约 71% → 81%），见最后一节。2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
+> 最后更新：2026-12-13 挪进 `F405_Project/Chassis_test/Chassis_3508`、改名（`.ioc` 只改工程名两行，CMake 改工程名和两个相对路径），旁边复制出 `Chassis_JM`；代码没改，ARM 0 警告，`.bin` 和挪之前逐字节相同，CubeMX 按新 `.ioc` 重新生成也没变，车上不用重烧，见最后一节。2026-12-04 CAN2 加了 yaw RS05 的过滤器（组 15），云台相对角改成用 yaw 每 1 ms 的应答自己算，不再用 0x110 里那个 10 ms 才更新的角；yaw 20 ms 没应答或报故障就 RELAX；CAN2 上那个没有电机的大疆 manager 删了。0x110 格式没变，云台板固件没变。ARM 0 警告（FLASH 65344 B），主机检查 19767 项过；没烧、没上板，见最后一节。2026-11-29 提交了 2026-11-24 改的 CAN1 位时序（还是 1 Mbps，采样点约 71% → 81%），见最后一节。2026-11-12 晚上（这块板烧了底盘程序，用户第一次落地跑了跟随、小陀螺：整体转向对，实际 25.9°/s、指令 36；见「当前状态」最后一条）。2026-11-11 换全向轮（用户说车是全向轮、标了电调 ID 1 前右、2 后右、3 后左、4 前左；底盘模块的逆运动学按用户的写法改成驱动方向角表，config 改 ID、方向、R，和 Chassis_test 一起改、两边一样；robot.c 没动。ARM 0 警告，FLASH 21064 B / RAM 2952 B；主机检查换成新期望值 94 项全过；没上板。见「当前状态」最后一条，底盘本身的改动见 `Chassis_test/notes.md`）。2026-11-11 后来（整车电源改成一块电池在底盘，给云台和 yaw RS05 的电从这块板的 XT30 穿过去，记在「这块板的硬件」电源那一行和 README）。2026-11-11（用户让把底盘逻辑移植过来：App 换回 Chassis_test 的底盘代码，robot.c 对调两路 CAN；ARM 0 警告，FLASH 21108 B / RAM 2952 B；robot.c 主机检查 94 项全过；没上板。移植前工作区里没提交的四个 M3508 测试存进了 git stash，见「当前状态」最后一条）。2026-11-09（同日后来去掉底盘逻辑，改成一个 M2006 的速度环测试。总线先是 CAN2，后改到 CAN1，最后电机经分电板接到 CAN2，又改回 CAN2）
 
 ## 当前状态
 
@@ -124,10 +125,10 @@
 
 | 文件 | 区别 |
 |---|---|
-| `F405_Project.ioc` | 芯片 STM32F405RGTx（LQFP64）。<br>HSE 8 MHz、PLLM 4（C 板 12 MHz、PLLM 6）；其余时钟一样：SYSCLK 168 MHz、APB1 42 MHz、APB2 84 MHz、PLLQ 4。<br>CAN 配置：分频 3 / BS1 9 / BS2 4 = 1 Mbps，开自动离线恢复，RX0 中断优先级 0，这些一样；**两路都开了自动重发**（2026-11-11，Chassis_test 没开）；**CAN1 的位时序 2026-11-24 改成分频 2 / BS1 16 / BS2 4 / SJW 4**（还是 1 Mbps，采样点约 81%，见最后一节），CAN2 没变。<br>CAN1 引脚 PB8 RX / PB9 TX（C 板 PD0/PD1），CAN2 引脚 PB12 RX / PB13 TX（C 板 PB5/PB6）。<br>多了 PC1 `CAN1_STB`、PC2 `CAN2_STB` 两个推挽输出，初始低电平，见「上板前要知道的」第 1 条 |
+| `Chassis_3508.ioc`（2026-12-13 以前叫 `F405_Project.ioc`） | 芯片 STM32F405RGTx（LQFP64）。<br>HSE 8 MHz、PLLM 4（C 板 12 MHz、PLLM 6）；其余时钟一样：SYSCLK 168 MHz、APB1 42 MHz、APB2 84 MHz、PLLQ 4。<br>CAN 配置：分频 3 / BS1 9 / BS2 4 = 1 Mbps，开自动离线恢复，RX0 中断优先级 0，这些一样；**两路都开了自动重发**（2026-11-11，Chassis_test 没开）；**CAN1 的位时序 2026-11-24 改成分频 2 / BS1 16 / BS2 4 / SJW 4**（还是 1 Mbps，采样点约 81%，见最后一节），CAN2 没变。<br>CAN1 引脚 PB8 RX / PB9 TX（C 板 PD0/PD1），CAN2 引脚 PB12 RX / PB13 TX（C 板 PB5/PB6）。<br>多了 PC1 `CAN1_STB`、PC2 `CAN2_STB` 两个推挽输出，初始低电平，见「上板前要知道的」第 1 条 |
 | 生成的代码 | `can.c` 差引脚、`AutoRetransmission` 和 CAN1 的位时序。<br>`gpio.c` 多了 STB 两个引脚，`main.h` 多了它们的宏。<br>`main.c` 只差 `PLLM = 4`。<br>`stm32f4xx_hal_conf.h` 的 `HSE_VALUE` 是 8000000。<br>启动文件、链接脚本、`STM32F405xx` 宏、`stm32f405xx.h` 换成 F405 的 |
 | `App/robot.c` | 两路 CAN 对调（2026-11-11，按整车接线）：`Infantry_Chassis_Init(&robot_can1)`（C 板版是 `robot_can2`）；`ChassisLink_Init(&hcan2)`（C 板版是 `hcan1`）；接收回调里 `ChassisLink_ProcessRxFrame` 在 CAN2 那一支（C 板版在 CAN1）。这三处的注释跟着改了。<br>2026-12-04 起还多了 CAN2 上的 yaw RS05：`robot_can2` 换成只收不发的 RS05 manager，`Robot_Loop` 用 yaw 的应答算云台相对角、yaw 掉线 RELAX（Chassis_test 配的是 GM6020 云台，还用 0x110 里的角） |
-| `CMakeLists.txt` | 工程名 `F405_Project`。工程在仓库根目录下一层，所以 `SHARED_DIR` 是 `../Shared`（Chassis_test 是 `../../../Shared`）。2026-12-04 起多编 `rs05.c`，include 路径多了 RS05 驱动和云台工程的 gimbal 目录（只为 `gimbal_config.h`） |
+| `CMakeLists.txt` | 工程名 `Chassis_3508`（2026-12-13 以前是 `F405_Project`）。工程在仓库根目录下三层，`SHARED_DIR` 是 `../../../Shared`，和 Chassis_test 一样（挪之前在根目录下一层，是 `../Shared`）。2026-11-17 起多编 IMU（ins、BMI088、Attitude、IST8310）和 USB 波形；2026-12-04 起多编 `rs05.c`，include 路径多了 RS05 驱动和云台工程的 gimbal 目录（只为 `gimbal_config.h`） |
 
 一样的部分：`App/` 里 `robot.h` 和底盘模块三个文件（`Infantry_Chassis.c/.h`、`chassis_config.h`）、其余 Core 文件、Drivers 的文件列表（只差芯片头文件）、`CMakePresets.json`。
 
@@ -137,11 +138,13 @@
 - 底盘模块三个文件两边要一样：哪边改了，另一边跟着改。CarSim（整车主机仿真）编的是 Chassis_test 那份，所以改了要在 Chassis_test 里跑 CarSim。
 - `robot.c` 两边按各自的板子分 CAN，只有上表那几处不同（CAN 对调三处；2026-12-04 起这边还有 CAN2 上的 yaw RS05）。别的改动（比如以后换指令源、加模块）两边都要改，改完再对一遍。
 - .ioc 两边芯片不同，没法直接 diff；Chassis_test 加了外设，这边要按下面的引脚表在 CubeMX 里重新选引脚。
+- 2026-12-13 起还有同级的 `Chassis_JM`（同一块板，电机换 JM）：.ioc 只差工程名，底盘逻辑（模式、斜坡、坐标变换、逆运动学、掉线锁定）两边要一样，只有电机那一层不同。改了底盘逻辑三边都要对一遍。
 
 ```bash
 cd /c/Project/RM_Infantry
-diff -r --strip-trailing-cr Test_Module/Chassis/Chassis_test/App F405_Project/App   # 只有 robot.c 对调 CAN 的那几行
-diff --strip-trailing-cr Test_Module/Chassis/Chassis_test/CMakeLists.txt F405_Project/CMakeLists.txt   # 只差工程名和 SHARED_DIR 两行
+diff -r --strip-trailing-cr Test_Module/Chassis/Chassis_test/App F405_Project/Chassis_test/Chassis_3508/App   # robot.c 对调 CAN 和 CAN2 上的 yaw RS05；这边多 ins/、USB/
+diff --strip-trailing-cr Test_Module/Chassis/Chassis_test/CMakeLists.txt F405_Project/Chassis_test/Chassis_3508/CMakeLists.txt   # 工程名，这边多编 IMU、USB、rs05.c 和 gimbal 目录
+diff -r --strip-trailing-cr F405_Project/Chassis_test/Chassis_3508/App F405_Project/Chassis_test/Chassis_JM/App   # 应该只差电机那一层（12-13 刚复制时完全一样）
 ```
 
 ## 这块板的硬件（2026-11-09 按网表整理，还没对照实物）
@@ -405,3 +408,18 @@ MCU 引脚分配没变，只多了两处用法；其余是电源、插座。
   - 这块板只认编译进去的中值。以后 RM-Tuner 在 C 板上运行时改 yaw 中值（它的 STM32 端还没写），这块板跟不上，得改 `gimbal_config.h` 再重编两块板。
   - 换回 GM6020 云台，或者 yaw 电机不在这块板的 CAN2 上，这一套就用不了，要退回用 0x110 里的角。
 - 上板怎么看（只烧这块板，云台板照常跑）：`robot_yaw.feedback_tick` 每 1 ms 跳、`fault` 为 0；手转云台，枪口朝车头时 `chassis_cmd.gimbal_yaw_rel_deg` 接近 0，俯视逆时针转是正、转 90° 读 +90 左右；拔掉过滑环的 CAN 或者断开云台板，底盘 20 ms 内 RELAX。
+
+## 2026-12-13 挪进 `F405_Project/Chassis_test/Chassis_3508`、改名（代码没改，不用重烧）
+
+- 为什么：底盘电机要换 YHorizon-JM 驱动板（RS02 本体）。JM 和大疆电调不能挂同一路 CAN（JM 的管理帧 `0x200+ID` 和大疆的控制帧、反馈重叠，根目录 notes 第 4 节 JM 那条），一个工程里两种接不到一起。照云台 `Gimbal_test` / `Gimbal_test_RS05` 的做法分成两个并列工程：`F405_Project/Chassis_test/` 是总文件夹，下面 `Chassis_3508`（就是原来的 F405_Project）和 `Chassis_JM`（从这里复制，改电机那一层）。
+- 做了什么：
+  - 原来 `F405_Project/` 里的东西（网表、README、notes，还有不进 git 的 `.idea`、`.vscode`）整个挪进 `Chassis_3508/`。旧的 `build/`、`.cache/`（CMake 缓存、clangd 索引，里面记的是旧路径）没跟着挪，移到了 `%TEMP%\chassis_move_check\old_f405_untracked`，重新编译会自己生成。
+  - `.ioc` 改名 `Chassis_3508.ioc`，里面只改 `ProjectManager.ProjectFileName`、`ProjectManager.ProjectName` 两行，CRLF 保持（Git Bash 的 `sed -i` 会把 CRLF 改成 LF，要用 `sed -b`）。CMake 工程名改成 `Chassis_3508`，`SHARED_DIR`、`GIMBAL_CONFIG_DIR` 前面多两级 `../`。
+  - 跟着改的：Tuner_Computer 的 `tuner/params.py`、`build_exe.bat` 里 `chassis_config.h` 的路径（四个 config 头只要有一个找不到，上位机就不读源码，改用 exe 里打包的快照）；根目录 README；本工程 README 里的相对路径；`docs/整车通讯图.svg` 里 F405 框的程序名；云台工程 `gimbal_config.h` 开头那句注释。
+- 验证：
+  - 挪之前先在 `%TEMP%` 编一份当基准：0 警告，FLASH 65344 B、RAM 11136 B，`.bin` 的 SHA256 是 `efc644b2…5127c4eeb`。
+  - 挪完、改完名再编：0 警告，大小一样，`.bin` 逐字节相同（工程名、路径都不进固件）。
+  - git 跟踪的 157 个文件，按 git 入库时的换行规则算哈希（`git hash-object --path`）和 HEAD 比：155 个相同，只有 `.ioc`、`CMakeLists.txt` 不同。
+  - CubeMX 6.15 命令行按 `Chassis_3508.ioc` 在临时副本里重新生成（32 个文件）：和工程里的完全一样，回写的 `.ioc` 也没变。
+- CLion：重新打开 `F405_Project/Chassis_test/Chassis_3508`。`.idea` 跟着挪过来了，但原来的下载配置选的是 `F405_Project` 目标，要改成 `Chassis_3508`，ELF 选 `build/Debug/Chassis_3508.elf`。CLion 关的时候开着旧的 `F405_Project`，下次启动可能还会去开它（现在里面只有 `Chassis_test/`），关掉就行；在那里新建的 `.idea` 删掉也没关系（不进 git）。
+- git：没用 `git mv`，暂存区里没留东西（本机几个对话共用一个工作区）。提交时 `git add -A F405_Project` 会按内容认成改名，`git log --follow` 接得上历史。

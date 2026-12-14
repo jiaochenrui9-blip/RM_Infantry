@@ -10,7 +10,7 @@ python -m PyInstaller --noconfirm --onefile --windowed --name "RM-Tuner" --clean
   --add-data "%ROOT%\Test_Module\Gimbal\Gimbal_test_RS05\App\gimbal\gimbal_config.h;config" ^
   --add-data "%ROOT%\Test_Module\Gimbal\Gimbal_test_RS05\App\shoot\shoot_config.h;config" ^
   --add-data "%ROOT%\Test_Module\Gimbal\Gimbal_test_RS05\App\ins\ins_config.h;config" ^
-  --add-data "%ROOT%\F405_Project\App\chassis_config.h;config" ^
+  --add-data "%ROOT%\F405_Project\Chassis_test\Chassis_3508\App\chassis_config.h;config" ^
   main.py
 if %ERRORLEVEL% NEQ 0 (
     echo 打包失败：检查是否装了 PyInstaller 和 pyserial

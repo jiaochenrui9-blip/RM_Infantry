@@ -53,7 +53,7 @@
   <text x="64" y="384" font-size="12" fill="#334155">CAN2：CN8 / CN9（4-pin）</text>
   <text x="64" y="404" font-size="12" fill="#334155">SWD：CN5</text>
   <text x="64" y="424" font-size="12" fill="#94a3b8">没用：DBUS、UART、RS485、USB、IMU</text>
-  <text x="64" y="446" font-size="12" fill="#94a3b8">程序：F405_Project</text>
+  <text x="64" y="446" font-size="12" fill="#94a3b8">程序：Chassis_3508</text>
 
   <!-- ===== 板间 CAN：F405 CAN2 → 新分电板（yaw）→ 滑环 → C 板 CAN1 → pitch ===== -->
   <polyline points="181,460 181,545 950,545 950,440" fill="none" stroke="#7c3aed" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>

@@ -19,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Set the project name
-set(CMAKE_PROJECT_NAME F405_Project)
+set(CMAKE_PROJECT_NAME Chassis_JM)
 
 # Enable compile command to ease indexing with e.g. clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
@@ -45,13 +45,13 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # 各工程共用的 BSP / Devices / Algorithm / Link 放在 RM_Infantry/Shared，不在本工程目录内
-get_filename_component(SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Shared" ABSOLUTE)
+get_filename_component(SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../Shared" ABSOLUTE)
 if(NOT EXISTS "${SHARED_DIR}")
     message(FATAL_ERROR "Shared code directory not found: ${SHARED_DIR}")
 endif()
 
 # yaw RS05 的 ID、方向、中值只在云台板工程的 gimbal_config.h 里存一份，robot.c 算云台相对角要用（只 include 这一个头文件）
-get_filename_component(GIMBAL_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Test_Module/Gimbal/Gimbal_test_RS05/App/gimbal" ABSOLUTE)
+get_filename_component(GIMBAL_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../Test_Module/Gimbal/Gimbal_test_RS05/App/gimbal" ABSOLUTE)
 if(NOT EXISTS "${GIMBAL_CONFIG_DIR}/gimbal_config.h")
     message(FATAL_ERROR "Gimbal config not found: ${GIMBAL_CONFIG_DIR}/gimbal_config.h")
 endif()
@@ -63,14 +63,11 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/ins/ins.c
     App/USB/USB.c
 
-    # 底盘用到的公共代码：板间通信（和云台板共用一份）、M3508 驱动、RS05 驱动（只用来收 yaw 的反馈）、PID、限幅；
+    # 底盘用到的公共代码：板间通信（和云台板共用一份）、JM 原生协议驱动、RS05 驱动（只用来收 yaw 的反馈）、PID、限幅；
     # 第二版板子上的 IMU（BMI088 + 姿态解算，Attitude 引用了 IST8310，所以一起编）和 USB 波形
     ${SHARED_DIR}/Link/chassis_link.c
     ${SHARED_DIR}/Devices/RS05/rs05.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_motor.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_motor_manager.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_m3508.c
-    ${SHARED_DIR}/Devices/DJI_Driver/motor_control.c
+    ${SHARED_DIR}/Devices/JM/jm.c
     ${SHARED_DIR}/Algorithm/PID.c
     ${SHARED_DIR}/Algorithm/user_math.c
     ${SHARED_DIR}/BSP/can_bus.c
@@ -90,7 +87,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${SHARED_DIR}/Devices/RS05
     ${SHARED_DIR}/Devices/BMI088
     ${SHARED_DIR}/Devices/IST8310
-    ${SHARED_DIR}/Devices/DJI_Driver
+    ${SHARED_DIR}/Devices/JM
     ${SHARED_DIR}/Algorithm
     ${SHARED_DIR}/BSP
     ${GIMBAL_CONFIG_DIR}
