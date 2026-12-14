@@ -7,16 +7,27 @@ RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板�
 - `Shared/BSP/`：CAN 等硬件抽象与通信封装。
 - `Shared/Devices/`：DJI 电机、BMI088 和 IST8310 驱动。
 - `Shared/Algorithm/`：PID、数学工具与姿态解算。
-- `F405_Project/Chassis_test/`：F405 底盘主控固件，两个并列工程：`Chassis_3508`（四台 C620 + M3508，车上现在用的）和 `Chassis_JM`（底盘电机换成 YHorizon-JM 驱动板用的：从 Chassis_3508 复制，电机层已换成 JM 原生协议，还没上板）。
-- `Power/`：STM32F103 + INA228 功率计及单 M3508 速度测试，接线和验证记录见 [Power 说明](Power/README.md)。
-- `ESP-NOW/`：一对经典 ESP32 的无线串口固件（ESP-IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接云台 C 板），说明见 [ESP-NOW 笔记](ESP-NOW/notes.md)。
-- `Upper_Computer/`：控制上位机 RM-Link（Electron），帧格式见 [PROTOCOL.md](Upper_Computer/docs/PROTOCOL.md)。
-- `Tuner_Computer/`：调参上位机 RM-Tuner（Python 本地服务 + 网页），用法见 [RM-Tuner 说明](Tuner_Computer/README.md)。
-- `Test_Module/Gimbal/Gimbal_test_RS05/`：整车使用的 C 板云台固件。
-- `Test_Module/Gimbal/Gimbal_test_JM/`：云台电机换成 YHorizon-JM 驱动板用的（从 Gimbal_test_RS05 复制，只换电机层），还没上板。
-- `Test_Module/Gimbal/Gimbal_test/`：基于 STM32F407IGH6 的云台测试工程，包含 CubeMX 配置、应用代码和 CMake 工程。
-- `Test_Module/Chassis/Chassis_test/`：C 板版底盘测试工程。
-- `硬件资料/`：开发板、电机、传感器等参考资料。
+- `Gimbal/`：云台固件。
+  - `Gimbal_test_RS05/`：整车使用的 C 板云台固件。
+  - `Gimbal_test_JM/`：云台电机换成 YHorizon-JM 驱动板用的（从 Gimbal_test_RS05 复制，只换电机层），还没上板。
+  - `Gimbal_F405_JM/`：F405 板跑云台（从 `Gimbal_test_JM` 复制，只换板子这一层），还没上板。
+  - `Gimbal_test/`：GM6020 版云台测试工程（STM32F407IGH6），包含 CubeMX 配置、应用代码和 CMake 工程。
+- `Chassis/`：底盘固件。
+  - `Chassis_3508/`：F405 底盘主控固件，四台 C620 + M3508，车上现在用的。
+  - `Chassis_JM/`：底盘电机换成 YHorizon-JM 驱动板用的（从 Chassis_3508 复制，电机层已换成 JM 原生协议），还没上板。
+  - `Chassis_test/`：C 板版底盘测试工程。
+  - `JM_C_ELRS/`：C 板经 ELRS 接收机遥控四台 YHorizon-JM 的全向轮底盘，还没上板。
+- `Device_Test/`：单个器件的上板测试。
+  - `RS05_test/`、`JM_test/`：C 板 CAN1 只接一台 RS05 / YHorizon-JM，经 OpenOCD 读写。
+  - `Power/`：STM32F103 + INA228 功率计及单 M3508 速度测试，接线和验证记录见 [Power 说明](Device_Test/Power/README.md)。
+- `Sim/`：电脑上运行的主机仿真（编译真实代码 + 模型）：`HostTest/`（GM6020 云台）、`HostTest_RS05/`（RS05 云台）、`CarSim/`（整车）。
+- `Wireless/`：车与电脑之间的无线桥。
+  - `ESP-NOW/`：一对经典 ESP32 的无线串口固件（ESP-IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接云台 C 板），说明见 [ESP-NOW 笔记](Wireless/ESP-NOW/notes.md)。
+  - `Pi_Bridge/`：Muse Pi Pro 当无线桥（UDP ⇄ CH340 ⇄ C 板），说明见 [Pi_Bridge 笔记](Wireless/Pi_Bridge/notes.md)。
+- `PC/`：上位机。
+  - `Upper_Computer/`：控制上位机 RM-Link（Electron），帧格式见 [PROTOCOL.md](PC/Upper_Computer/docs/PROTOCOL.md)。
+  - `Tuner_Computer/`：调参上位机 RM-Tuner（Python 本地服务 + 网页），用法见 [RM-Tuner 说明](PC/Tuner_Computer/README.md)。
+- `docs/`：整车电源树、通讯图；`docs/硬件资料/` 是开发板、电机、传感器等参考资料。
 - `notes.md`：项目约定和开发记录。
 
 ## 整车接线
@@ -26,27 +37,27 @@ RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板�
 - 底盘用的云台相对角不取 `0x110` 里的值：yaw RS05 和 F405 的 CAN2 在同一路上，F405 直接接收 yaw 每 1 ms 一帧的应答自行计算，20 ms 收不到即进入无力模式。yaw 的 ID、方向、中值只在 `Gimbal_test_RS05` 的 `gimbal_config.h` 里保存一份，修改后两块板都要重新编译、烧录。
 - 云台 C 板的 4-pin 串口（外壳丝印 UART2，即 USART1：PA9 TX、PB7 RX）以 921600 8N1 接车端 ESP32（GPIO16 RX、GPIO17 TX），经 ESP-NOW 与插在电脑上的桥端 ESP32 按帧透传上位机的帧。C 板 100 ms 收不到控制帧即整车无力。
 - RS05 云台使用板载 BMI088 的 INT3 → PC5 数据就绪信号启动 DMA 采样，TIM2 以 1 MHz 计时；每个新样本触发一次控制，超过 1.5 ms 没有新样本时按系统 tick 兜底运行。
-- 底盘 F405 的 CAN1 接四台 C620 + M3508。底盘插座和调试口脚位见 [F405 底盘说明](F405_Project/Chassis_test/Chassis_3508/README.md)，整车供电见 [电源树](docs/整车电源树.svg)。
-- F405 第二版网表中 CAN1 的 2-pin 插座为 1 CANH、2 CANL，与第一版相反。实物接线前须核对，差异见 [第二版板子笔记](F405_Project/Chassis_test/Chassis_3508/notes.md#2026-11-17-第二版板子网表-405板子的网表_v2enet)。
+- 底盘 F405 的 CAN1 接四台 C620 + M3508。底盘插座和调试口脚位见 [F405 底盘说明](Chassis/Chassis_3508/README.md)，整车供电见 [电源树](docs/整车电源树.svg)。
+- F405 第二版网表中 CAN1 的 2-pin 插座为 1 CANH、2 CANL，与第一版相反，这个问题已经改对；第二版的 IMU 加热电路已实测正常。差异见 [第二版板子笔记](Chassis/Chassis_3508/notes.md#2026-11-17-第二版板子网表-405板子的网表_v2enet)。
 
 ## 编译与烧录
 
 需要 ARM GNU Toolchain、CMake 和 Ninja。保持仓库目录结构，各工程从 `Shared/` 引用公共代码。以 RS05 云台为例：
 
 ```powershell
-cd Test_Module/Gimbal/Gimbal_test_RS05
+cd Gimbal/Gimbal_test_RS05
 cmake --preset Debug
 cmake --build --preset Debug --clean-first
 ```
 
-输出为 `build/Debug/Gimbal_test_RS05.elf`。底盘在 `F405_Project/Chassis_test/Chassis_3508`（JM 版是同级的 `Chassis_JM`）下用同一套命令构建，输出 `build/Debug/Chassis_3508.elf`（`Chassis_JM.elf`）。将 DAPLink 接到对应板子的 SWD 口，再在 CLion 的 OpenOCD 下载配置中选中对应 ELF，运行下载。
+输出为 `build/Debug/Gimbal_test_RS05.elf`。底盘在 `Chassis/Chassis_3508`（JM 版是同级的 `Chassis_JM`）下用同一套命令构建，输出 `build/Debug/Chassis_3508.elf`（`Chassis_JM.elf`）。将 DAPLink 接到对应板子的 SWD 口，再在 CLion 的 OpenOCD 下载配置中选中对应 ELF，运行下载。
 
-Power 工程也使用 Debug 预设，输出 `Power/build/Debug/Power.elf`，下载配置选择 STM32F1 目标。该测试固件收到 ID1 电机有效反馈后会按目标转子 1000 RPM 控制，接线、参数和下载命令见 [Power 说明](Power/README.md)。
+Power 工程也使用 Debug 预设，输出 `Device_Test/Power/build/Debug/Power.elf`，下载配置选择 STM32F1 目标。该测试固件收到 ID1 电机有效反馈后会按目标转子 1000 RPM 控制，接线、参数和下载命令见 [Power 说明](Device_Test/Power/README.md)。
 
 ## 当前验证进度
 
 - RS05 云台、F405 底盘、GM6020 云台和 C 板底盘测试工程的 ARM Debug 全量编译通过。复跑了 22 个发射机构主机模型场景，复核了位置反转、掉速退出和连续卡弹锁定。
-- 发射机构新增 [`shoot_watch.py`](Test_Module/Gimbal/Gimbal_test_RS05/tools/shoot_watch.py) 调试脚本，使用说明见 [RS05 云台笔记](Test_Module/Gimbal/Gimbal_test_RS05/notes.md)。本版未烧录，发射机构和调试脚本均未在真板上验证。
+- 发射机构新增 [`shoot_watch.py`](Gimbal/Gimbal_test_RS05/tools/shoot_watch.py) 调试脚本，使用说明见 [RS05 云台笔记](Gimbal/Gimbal_test_RS05/notes.md)。本版未烧录，发射机构和调试脚本均未在真板上验证。
 - RS05 云台 CAN2 的自动重发与离线恢复已通过 CubeMX 生成，当前 `can.c` 两项均为 `ENABLE`。以后修改 `.ioc` 后仍须重新生成并编译。
 - 2026-11-19 提交前，六个 ARM 工程均全量编译通过且无编译警告，CarSim、HostTest、HostTest_RS05、Power 九组主机测试通过，九个 Python 脚本语法检查通过。本轮未烧录、未上板验证；Power 笔记中的实板功率计结果仅对应此前版本。
 - 2026-11-21 提交前，五个受共用 BMI088 / DJI 驱动改动影响的 ARM 工程全量编译通过，CarSim、HostTest、Power 九组主机测试及 DRDY 时序模拟通过，改动的 Python 脚本语法检查通过，CPU 分析脚本用合成样本复跑正常。RS05 云台已记录部分实板验收，USB 连续运行及带电机验收仍待完成，详见该工程 notes.md；本次提交操作未烧录或操作硬件。
@@ -58,5 +69,7 @@ Power 工程也使用 Debug 预设，输出 `Power/build/Debug/Power.elf`，下�
 - 2026-12-04：修正公共 CAN 过滤器注释中的标准 ID 移位说明，固件逻辑未变。六个 ARM Debug 工程全量编译通过，均为 0 警告。RS05 云台的 `.clangd` 从 `build/Debug/compile_commands.json` 读取编译选项，`App/robot.c` 的 clangd 检查为 0 错误。未烧录、未上板。
 - 2026-12-13：F405 底盘工程从 `F405_Project/` 挪到 `F405_Project/Chassis_test/Chassis_3508`（`.ioc`、CMake 工程名跟着改），并复制出 `Chassis_JM`。两个工程 ARM Debug 全量编译 0 警告，`.bin` 都和挪动前逐字节相同，CubeMX 按新 `.ioc` 重新生成的代码也没变；车上的固件不用重烧。
 - 2026-12-14：新增 `Test_Module/Gimbal/Gimbal_test_JM`，从 `Gimbal_test_RS05` 复制，云台电机换成 YHorizon-JM（原生协议），按电流算的参数按力矩常数换算。ARM Debug 全量编译 0 警告；未上板。上板前 JM 固件须加指令超时，整车使用前 F405 须改为接收 JM 的 yaw 反馈。
+- 2026-12-14：新增 `Gimbal/Gimbal_F405_JM`，从 `Gimbal_test_JM` 复制，换成 F405 板：`.ioc` 以 `Chassis_3508.ioc` 为底，加上 USART1、TIM2 和 PC4 的陀螺仪 DRDY 中断；应用代码只把 IMU 加热改到 TIM3_CH3。ARM Debug 全量编译 0 警告；未上板。
+- 2026-12-14：仓库目录按用途重新整理：云台固件放 `Gimbal/`，底盘固件放 `Chassis/`，单器件测试放 `Device_Test/`，主机仿真放 `Sim/`，无线桥放 `Wireless/`，上位机放 `PC/`，硬件资料并入 `docs/`；F405 版云台改名 `Gimbal_F405_JM`。固件只改了注释中的路径，构建脚本、主机测试脚本和 RM-Tuner 中的路径相应更新。11 个 ARM 工程整理前后全量编译均为 0 警告，`.bin` 逐字节相同，无须重烧；主机测试全部通过。新旧路径对照见 [notes.md](notes.md) 的「2026-12-14 仓库目录重新分类」一节。
 
 构建输出、IDE 本地状态和历史备份不纳入版本管理；第三方驱动及硬件资料的权利属于各自权利人。

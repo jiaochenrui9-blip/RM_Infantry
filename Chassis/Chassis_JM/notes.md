@@ -1,0 +1,136 @@
+# Chassis_JM 笔记（F405 底盘，四个轮子换 YHorizon-JM）
+
+> 队友打的 F405 板当底盘主控，四个轮子的电机换成 YHorizon-JM 驱动板 + 灵足 RS02 本体（7.75:1），走 JM 原生协议、直接给电流（Iq），驱动是 `Shared/Devices/JM`。和同级的 `Chassis_3508`（四个 C620 + M3508）并列：板子、`.ioc`、底盘逻辑都一样，只改电机那一层。
+> 板子的硬件（网表、引脚表、STB、插座线序、上板记录）见 `../Chassis_3508/notes.md` 和它的 README；底盘的接口、模式、计算顺序见 `Chassis/Chassis_test/notes.md`；JM 的协议、驱动、实测见根目录 notes 最后 JM 那节和 `Device_Test/JM_test/notes.md`。跨模块约定见 `RM_Infantry/notes.md`。
+> 最后更新：2026-12-14 目录整理：本工程从 `F405_Project/Chassis_test/Chassis_JM` 挪到 `Chassis/Chassis_JM`，CMake 的 `SHARED_DIR` 改成 `../../Shared`、`GIMBAL_CONFIG_DIR` 改成 `../../Gimbal/Gimbal_test_RS05/App/gimbal`；代码没改，`.bin` 和挪之前逐字节相同，不用重烧。文中还在用的路径改了，旧记录里的路径按根目录 notes「2026-12-14 仓库目录重新分类」那节的对照表找。2026-12-13 最后 节点号定成 1 前右、2 前左、3 后左、4 后右（俯视逆时针），`chassis_config.h` 跟着改。之前 第 1~3 步的代码按定好的写法一次写完：去掉大疆驱动；轮子结构体 `ChassisWheel_t`（`JM_Motor_t` + 方向 + 速度环 PID）；`Chassis_Update` 每 2 ms；INS 不加热。ARM 0 警告，主机仿真对过，没上板；上板还是按第 1、2、3 步分开验收。见「当前状态」。同日早些时候 从 Chassis_3508 复制出来，代码还是 3508 的（`.bin` 和 Chassis_3508 逐字节相同）；分析了改成 JM 要动哪些地方，拆成第 0 步（硬件，不写代码）+ 4 步，见「改成 JM 的步骤」；另一条路（烧 c620 兼容镜像、代码基本不改）为什么这次不走，见最后。
+
+## 当前状态
+
+- 2026-12-13 第 1~3 步的代码一次写完（通信、轮子 rad/s、速度环），没上板。和 Chassis_3508 比，App 里只有这 5 个文件不同（`diff -rq`）：
+  - `Infantry_Chassis.c`：轮子结构体 `ChassisWheel_t` 照云台的 `GimbalAxis_t`，只有 `JM_Motor_t motor`、`int8_t direction`、`PID_t speed_pid` 三个字段。目标、实际、输出在 `speed_pid` 的 `target` / `actual` / `out`，反馈在 `motor.velocity_rad_s`，发出去的电流在 `motor.current_a`，不另存。`Chassis_WheelInit` = `PID_Init` + `JM_Register`；离线用 `JM_IsOnline`（100 ms）；从 RELAX 进运动模式时 `PID_Reset`；`Chassis_WheelRpm` 改名 `Chassis_WheelSpeed`，出轮子 rad/s，`PID_SetTarget` 存进各轮；第 5 步速度环：`方向 × velocity_rad_s` → `PID_Calculate(…, CHASSIS_DT_S)` → `JM_SetCurrent(m, 1, 方向 × 输出)`，RELAX（包括掉线锁住）时 `JM_SetCurrent(m, 0, 0)`、不算 PID。`Chassis_SetCmd`、模式和锁定、斜坡、坐标变换、逆运动学的式子都没动。
+  - `Infantry_Chassis.h`：include `jm.h`，`Infantry_Chassis_Init(JM_Manager_t *)`；加 `CHASSIS_UPDATE_PERIOD_MS`（2），`Infantry_Chassis.c` 的 `CHASSIS_DT_S` 由它算（0.002 s，斜坡和速度环都用），robot.c 也按它调，周期只存这一份。
+  - `robot.c`：`JM_Manager_t robot_can1`，Init / Start / SendAll / 接收回调换成 JM 的；`Chassis_Update` 按 tick 差每 2 ms 调一次（`robot_chassis_tick`）；INS、`Chassis_SetCmd`、`JM_Manager_SendAll` 还是每 1 ms。总线负载由 SendAll 定（每次 2 帧，加应答 4 帧/ms，约 44%~54%），和 dt 无关；SendAll 降到 2 ms 的话每个电机成了 4 ms 一帧，一次发 4 个也不行（F4 只有 3 个发送邮箱）。
+  - `chassis_config.h`：节点号 2 / 1 / 4 / 3（前左、前右、后右、后左；排法是 1 前右、2 前左、3 后左、4 后右，俯视逆时针，和 3508 版的电调 ID 不同）；方向先都填 −1；限流 `CHASSIS_CURRENT_LIMIT_A` 1 A；速度环 Kp 0.39、Ki 1.56、Kd 0，积分限幅 `CHASSIS_SPEED_I_LIMIT_A` 0.42 A（换算见第 3 步）；`CHASSIS_WHEEL_MAX_RAD_S` 15。
+  - `ins/ins_config.h`：不恒温。`INS_TEMP_PID_KP`、`INS_TEMP_PID_KI` 写 0，占空比一直是 0；`INS_HEAT_TIMEOUT_MS` 写 0，不等到温、上电就标定（只关加热不改它的话，陀螺仪要等 120 s 才开始标定）。`ins.c`、`.ioc` 不动。底盘控制本来就不用 INS，只有 USB 发陀螺仪 Z 轴。
+  - CMake：不编 `DJI_Driver` 的四个文件、不加它的头文件目录，换成 `Devices/JM/jm.c` 和 `Devices/JM`。
+- 方向先都填 −1 是推的：JM 的正方向是从输出轴那面看逆时针，输出轴朝车外装的话，正转推车体俯视顺时针；朝车里就是 +1。车上怎么装的没核对，第 1 步手转定。
+- 验证（12-13）：
+  - ARM Debug 全量编译 0 警告，FLASH 63888 B、RAM 10736 B。
+  - 主机仿真（MinGW，`Infantry_Chassis.c` + `PID.c` + `user_math.c` 原样编，JM 的三个函数换成桩，轮子按“转速变化率 = 50 rad/s² 每 A × 电流”）：前进 1 m/s，逻辑目标 −9.30 / +9.30 / +9.30 / −9.30 rad/s（和第 2 步的数一样），小陀螺 36°/s 四个 +1.65；速度环都收敛到目标，方向 −1 时物理转速正好是目标取反（两边都乘了方向，是负反馈）；运动中离线 → 四个 `enable` 0 并锁住，回来还锁着，给一次 RELAX 再进小陀螺又能转。
+  - 没测：真实 CAN 收发和总线负载、`JM_IsOnline` 的故障和多圈条件（桩一直返回在线）、2 ms 节拍下真实电机的响应。
+
+## 工程是怎么建的（2026-12-13）
+
+1. 从原来的 `F405_Project`（git 跟踪的文件）复制到这里；网表、README、notes 没拷，板子的资料只在 Chassis_3508 留一份。
+2. `.ioc` 改名 `Chassis_JM.ioc`，只改 `ProjectManager.ProjectFileName`、`ProjectManager.ProjectName` 两行（CRLF 保持；Git Bash 的 `sed -i` 会把 CRLF 改成 LF，要用 `sed -b`）。CMake 工程名 `Chassis_JM`，`SHARED_DIR`、`GIMBAL_CONFIG_DIR` 改成 `../../../`（工程在仓库根目录下三层）。
+3. 验证：
+   - ARM Debug 全量编译 0 警告，FLASH 65344 B、RAM 11136 B；`.bin` 和改名前的 F405_Project 逐字节相同（SHA256 `efc644b2…5127c4eeb`）。
+   - 和 HEAD 里的 F405_Project 比，复制的 153 个文件只有 `.ioc`、`CMakeLists.txt` 不同。
+   - CubeMX 6.15 命令行按 `Chassis_JM.ioc` 在临时副本里重新生成（32 个文件），和工程里的完全一样（只多出一个空目录 `Drivers/CMSIS/Device/ST/STM32F4xx/Source`，git 不管空目录）。
+4. `.ioc` 不用为 JM 改：CAN1 1 Mbps（分频 2 / BS1 16 / BS2 4 / SJW 4），自动重发、自动离线恢复都开着（`can.c` 里 `AutoRetransmission`、`AutoBusOff` 都是 ENABLE）。JM 那一路必须开自动重发：电机的 `0x300` 比 Iq 指令优先，不重发的话 F405 的帧输掉仲裁就直接丢。
+5. CLion 打开 `Chassis/Chassis_JM`，照别的工程建 OpenOCD 下载配置，输出 `build/Debug/Chassis_JM.elf`。
+
+## 和 Chassis_3508 比：哪些不动，哪些要改
+
+不动（框架）：`main.c` 和 CubeMX 生成的代码；`robot.h`，`Robot_Init` / `Robot_Loop` 的顺序（INS → 指令 → 云台相对角 → `Chassis_SetCmd` → `Chassis_Update` → 发送）；CAN2 那一路（0x110、用 yaw RS05 的应答算云台相对角、20 ms 超时）；INS、USB；底盘模块的对外函数和内部流程（`Chassis_SetCmd`、模式和掉线锁定、`Chassis_Ramp`、坐标变换、逆运动学的式子）。这些和 Chassis_3508 逐字保持一样，`diff` 两边的 App 就只剩电机那一层，以后改底盘逻辑好同步。
+
+要改（内部）：
+
+| 位置 | 现在（3508） | 改成（JM） |
+|---|---|---|
+| `CMakeLists.txt` | 编 `dji_motor.c`、`dji_motor_manager.c`、`dji_m3508.c`、`motor_control.c`，头文件目录 `Devices/DJI_Driver` | 换成 `Shared/Devices/JM/jm.c` 和 `Devices/JM`；`PID.c` 本来就在编 |
+| `robot.c` | `DJI_MotorManager_t robot_can1`，`DJI_MotorManager_Init / Start / SendAll / ProcessRxFrame` | `JM_Manager_t`，`JM_Manager_Init / Start / SendAll / ProcessRxFrame`。Start 配 CAN1 组 3（收 0x300~0x3FF）；SendAll 每次发 2 帧、轮流，每个电机 2 ms 一帧，每 100 ms 拿一帧问状态；总线约 44%~54% |
+| `Infantry_Chassis.h` | include `dji_motor_manager.h`；`Infantry_Chassis_Init(DJI_MotorManager_t *)` | include `jm.h`；参数换成 `JM_Manager_t *`。这是唯一要变的对外函数签名 |
+| `Chassis_MotorInit` | `DJI_M3508_Register` + `MotorControl_Init`（速度环、方向、限流都在大疆的电机层里） | `JM_Register(manager, motor, 节点号)` + 每个轮子一个 `PID_Init`。JM 驱动只管通信：不管方向、没有速度环，电流只钳到固件上限 ±20 A |
+| `Chassis_ModeUpdate` | `DJI_Motor_IsOnline(m, now_tick, CHASSIS_OFFLINE_TIMEOUT_MS)`；`MotorControl_SetMode(DISABLE / SPEED)` | `JM_IsOnline(m, now_tick, CHASSIS_OFFLINE_TIMEOUT_MS)`：反馈没超时 + 没故障 + 多圈已建立，超时由调用者给，`Infantry_Chassis.c` 里的 100 ms 照用（比问状态那一轮的 4 ms 长得多）。进 RELAX 时不出力（`JM_SetCurrent(m, 0, 0)`，驱动自己先发一次 DISABLE 关桥）；进运动模式时 `PID_Reset`（原来 `MotorControl_SetMode` 里做的就是这个） |
+| `Chassis_WheelRpm` | 目标是转子 rpm：`Infantry_Chassis.c` 的 `CHASSIS_MPS_TO_RPM` 里乘了 `DJI_M3508_REDUCTION_RATIO`（19.2） | JM 反馈的是输出轴（就是轮子）的 rad/s：m/s 换 rad/s 只除以轮子半径，不乘减速比；上限换成 rad/s |
+| `Chassis_Update` 第 4、5 步 | `MotorControl_SetTargetSpeed(int16 rpm)`、`MotorControl_Update` | 目标保持 float；速度环自己算：方向 × 反馈 → `PID_Calculate` → 方向 × 输出 → `JM_SetCurrent(m, 1, A)` |
+| `chassis_config.h` | 电调 ID；限流 3000（C620 单位）；转子 rpm 的 PID；`CHASSIS_WHEEL_MAX_RPM` | JM 节点号；限流（A）；A/(rad/s) 的 PID 和积分限幅（原来写死在 motor_control 里的 1000）；轮子 rad/s 上限 |
+
+## 改成 JM 的步骤
+
+第 0 步是硬件，不写代码；代码分 4 步，每步单独上板验收。第 1~3 步都架空做。第 1~3 步的代码 12-13 一次写完了（见「当前状态」），下面每步的「改」留着当说明，验收还是一步一步做。
+
+### 第 0 步：四台 JM 能一起挂到 F405 的 CAN1 上（不写代码）
+
+- 节点号：四台现在各是多少没记，一样的话挂到一起会打架。逐台接 C 板用 JM_test 查：`scan` 找节点号；`info`（GET_DEVICE_INFO）有应答就是原生镜像，还能看固件版本、有没有第二编码器。再用 yfoc-host（PCAN）或板上按键改成互不相同的；JM_test 的 `set id` 只是换成和哪个节点说话，不改电机。位置定了（12-13）：1 前右、2 前左、3 后左、4 后右（俯视逆时针，从前右开始；和 3508 版的电调 ID 排法不同），`chassis_config.h` 已经按这个填（别用 16，见 jm.h）。每台贴上位置标签。
+- 固件：四台都得是原生镜像（c620 / rs05 兼容镜像的硬件过滤器只收兼容协议的帧）。双编码器固件上电后多圈没建立时 `JM_IsOnline` 是 0，不出力时会自己补上；底盘用不到绝对位置，单、双编码器都行。
+- 终端电阻：JM 板原理图里 R20（120 Ω）直接跨在 CANH、CANL 上、没有开关，BOM 里是焊上的（断电量一台约 120 Ω 就是焊了）。都焊着的话 4 块加 F405 的 R10 并联约 24 Ω。只留总线两头的（F405 的 R10 + 线最远那台 JM），其余拆掉；接好后断电量 CANH–CANL 约 60 Ω。
+- 线序：F405 第二版 CAN1 的 2-pin 是 1 CANH、2 CANL，和第一版、C 板相反（`../Chassis_3508/notes.md`「2026-11-17 第二版板子」）；JM_test 用的线是按 C 板接的，接 F405 前先核对车上是哪一版。 2026-12-14：第二版的线序已经改对。
+- 方向：JM_test 测过，四台一样：正电流、正速度、角度变大同号，从输出轴那面看逆时针为正。装到车上以后每个轮子的方向宏在第 1 步手转时定。
+- 安全：原生固件没有指令超时，F405 停住（断点、暂停、烧录、复位、死机）或 CAN 断了，电机一直保持最后那条电流。第 1~3 步架空做，停 F405 之前先让底盘 RELAX；落地（第 4 步）之前要给 JM 固件加指令超时（多久没有实时指令就关桥）。
+
+### 第 1 步：只换通信，不出力（RELAX 下读反馈）
+
+- 改：CMake 换源文件；`robot.c` 换成 JM 的 manager（定义、Init、Start、SendAll、接收回调五处）；`Infantry_Chassis.h` 的参数类型；`Chassis_MotorInit` 换成 `JM_Register`；`Chassis_ModeUpdate` 的在线判断换成 `JM_IsOnline`；`chassis_config.h` 的电调 ID 换成节点号。速度环第 3 步再写，这一步电机一律不出力：`JM_Register` 会清空电机结构体，`enable` 本来就是 0，`MotorControl_*` 的调用先删掉（或者显式 `JM_SetCurrent(m, 0, 0)`）。
+- 为什么先这样：改动最少就能编过、上板；模式、斜坡、运动学照常跑，只是不出力，接错了也不会转。
+- 验收（四台接 F405 CAN1，车架空；不接云台板也行，没有 0x110 就是 RELAX）：
+  - 四个都在线，也就是 `JM_IsOnline` 的三个条件：`feedback_tick` 每 2 ms 左右跳一次（问状态那一轮隔 4 ms）；`fault` 是 0；`warning` 的 bit4 是 0（还没收到过 `0x380` 时按置位算：注册后第一帧就问状态，几 ms 就清；双编码器上电补定圈的话要等下一次问状态，约 100 ms）。
+  - 手转每个轮子，`velocity_rad_s`、`position_rad` 跟着变；对一遍下标 ↔ 节点号 ↔ 轮子位置（下标 0~3 是前左、前右、后右、后左）。
+  - 方向：手转轮子往“推车体俯视逆时针转”的方向滚，`velocity_rad_s` 是正就填 1、负就填 −1（和 `chassis_config.h` 里方向那段说明一样）。
+  - CAN1 没有错误：ESR 的 TEC、REC、LEC 都是 0。
+  - 拔掉一台的 CAN，它的 `feedback_tick` 停住，100 ms 后算离线（RELAX 下只看，不锁）。这一步电机没出力，拔 CAN 没事。
+
+### 第 2 步：运动学换成轮子 rad/s（只算目标，不出力）
+
+- 改：`CHASSIS_MPS_TO_RPM` 换成 1 / 轮子半径（rad/s 每 m/s），不乘减速比；`CHASSIS_WHEEL_MAX_RPM` 换成轮子 rad/s 上限（JM_test 直接给 Iq 空载实测能到约 20 rad/s；速度环要余量，先给 15）；`Chassis_WheelRpm` 算出 rad/s（名字要不要改自己定）。四个目标用 `PID_SetTarget` 存进各自的 PID（目标只存这一份），不转 int16。`PID_Init` 可以这一步就做，`PID_Calculate` 和出力留到第 3 步。
+- 验收（电机不出力，调试器看 4 个 PID 的 `target`；指令要是运动模式，见「容易错的」第 5 条）。代码已经带速度环，这一步临时把 `CHASSIS_CURRENT_LIMIT_A` 写 0：PID 输出钳到 0，电机收到 0 A（桥是开着的），看完改回：
+  - 不跟随、沿枪口 1 m/s（云台相对角 0）：−9.30 / +9.30 / +9.30 / −9.30 rad/s（前左、前右、后右、后左，= ±cos45° / 0.076）。3508 版同一指令是 ∓1706 转子 rpm，÷ 183.4（1 rad/s 轮速 = 183.4 转子 rpm）正好对上。
+  - 小陀螺 36°/s：四个都是 +1.65 rad/s（0.20 × 0.628 / 0.076）。
+  - 平移加小陀螺超过上限时四个等比例缩小，最大的那个正好是上限。
+- 这一步很小，也可以并进第 3 步；分开是为了先把数对了再通电。
+
+### 第 3 步：速度环、方向、限流，架空出力
+
+- 改：`Chassis_Update` 第 5 步：运动模式下每个轮子 `逻辑速度 = 方向 × velocity_rad_s` → `PID_Calculate(…, CHASSIS_DT_S)` → `JM_SetCurrent(m, 1, 方向 × 输出)`；RELAX（包括掉线锁住）时 `JM_SetCurrent(m, 0, 0)`；进运动模式时 `PID_Reset`。轮子结构体见「当前状态」。`chassis_config.h` 加限流（A）、Kp、Ki、积分限幅。
+- 初值：照“同样的轮速误差给出同样的轮上力矩”从 3508 版换算（1 rad/s 轮速 = 183.4 转子 rpm；C620 的 16384 = 20 A；M3508 输出轴 0.3 N·m/A，RS02 输出轴约 0.86 N·m/A）：
+  - Kp、Ki 乘 0.0778：Kp 5 → 0.39 A/(rad/s)，Ki 20 → 1.56。
+  - 输出单位的量乘 0.000424：积分限幅 1000 → 0.42 A（PID.c 的积分限幅限的是 I 项的输出），限流 3000 → 1.27 A（约 1.1 N·m/轮）。
+  - 第一次架空先把限流放到 1 A 以内（现在填的就是 1 A）。
+- 注意：
+  - 方向要同时乘在反馈和输出上（像 motor_control 的 `motor_direction` 那样）。两边都乘，方向宏填错只是这个轮子反着转；只乘一边就成了正反馈，会一直加速到限流。
+  - 每个电机 2 ms 才收到一条电流，反馈也是 2 ms 一帧（问状态那一轮 4 ms），所以 `Chassis_Update` 每 2 ms 算一次。Kd 保持 0。上面的 Kp、Ki 初值不用跟着 dt 改（PID.c 的积分乘了 dt，Ki 按秒算）。
+  - 速度分辨率 0.1 rad/s（轮缘约 7.6 mm/s），够底盘用。
+  - 静摩擦：JM_test 空载 0.1 A 不转、0.3 A 起转，落地更大，起步靠积分。
+- 验收（架空，限流 ≤ 1 A）：
+  - 小陀螺 36°/s：四个轮子都往“推车体逆时针”那边转，`方向 × velocity_rad_s` 稳在 1.65 附近、不振。
+  - 不跟随前进、左移：每个轮子的转向和 3508 版一样（前进时前左、后左的目标为负）。
+  - RELAX：驱动发一次 DISABLE，轮子没力、能手转。
+  - 运动中把一台断电（电源和 CAN 一起串在 XT30(2+2) 上的话，拔那一节就行，后面串着的也一起断）：100 ms 内其余几台无力并锁住，给一次 RELAX 才解除。别只断 CAN：原生固件没有超时，只断了 CAN 的那台会一直保持最后那条电流，架空时一直加速。
+  - 调速度环想看波形的话，可以经 USB 虚拟串口用 VOFA 发 4 个轮子的目标和实际（调试工具，另外接；现在 USB 只发陀螺仪 Z 轴）。
+
+### 第 4 步：落地联调、调参（前提：JM 固件已经加了指令超时）
+
+- 先补测只拔一台的 CAN：那台过了固件的超时关桥，其余几台照第 3 步无力并锁住。
+- 和云台板一起跑不跟随、跟随、小陀螺；调 PID、限流、`CHASSIS_ACCEL_MPS2`、`CHASSIS_WZ_ACCEL_DPS2`。
+- 量轮子半径和旋转半径：3508 版落地时实际 25.9°/s、指令 36°/s，R 或轮子半径不准（`Chassis/Chassis_test/notes.md`「标定记录」）。
+- 最高速：24 V 下约 20 rad/s，轮缘约 1.5 m/s，45° 全向轮直走约 2.1 m/s（3508 版按 8000 转子 rpm 设计，轮缘 3.3 m/s），够不够和队里定。
+- 上坡、急加速时看电流是不是一直顶在限流或积分限幅上。
+
+### 以后（这次不写）
+
+- 功率控制：在速度环输出和 `JM_SetCurrent` 之间按比例缩 4 个电流（`Chassis/Chassis_test/notes.md`「版本规划」）。直接给电流正好能做；不用 JM 的速度模式（电机自己跑速度环），主要就是因为那样电流在电机里、F405 管不着。
+- 主机仿真：CarSim 的底盘模型是 C620 / M3508；要在电脑上测 JM 版得换成 JM 的模型（桌面 `jm_test\tools\native_sim` 里有资料包原样的原生 `comm.c` 当电机，测驱动时 4 个节点都跑过）。
+- 换成资料包那款官方本体（WK4310H 无框 + 8:1 行星，额定 3 N·m、峰值 6 N·m，2026-12-14 分析，没实测）：`.c` 都不用改，协议一样，驱动给的本来就是输出轴的 rad/s 和 A。只改 `chassis_config.h` 的数：
+  - 每安培输出轴力矩约 1.84 N·m（固件常数 Kt 0.23 × 8），是 RS02（0.86）的 2.1 倍。Kp、Ki、积分限幅、限流这几个按 A 算的量，要和现在效果一样就大约除以 2.1；限流别超过峰值约 3.3 A（额定约 1.6 A）。
+  - 轮速上限要降：README 没写转速，按固件常数推（电压上限 0.45 × 母线；同样的算法在 RS02 上推出 19 rad/s，和实测 20 对得上），24 V 空载输出轴约 8.8 rad/s（84 rpm），到 SVPWM 极限约 11 rad/s。轮缘约 0.67 m/s、全向轮直走约 0.95 m/s，不到 RS02 的一半；`CHASSIS_WHEEL_MAX_RAD_S` 要填到实测能到的以下，不然缩放以后的目标轮子也跟不上。
+  - 方向宏、节点号重新定。
+  - 固件：资料包镜像本来就是按它编的（减速比 8、Kt 0.23、游标 30/31），`board_config.h` 不用改；指令超时照样要自己加。每台的编码器校准、R/L、电流环、标零在 yfoc-host 里做。
+  - 根目录 notes 原来的打算是这款给云台、RS02 留给底盘。
+
+## 另一条路：c620 兼容镜像（这次不走）
+
+根目录 notes 12-10 评估时，底盘打算烧 c620 兼容镜像（桌面 `jm_test\fw_c620_single.bin`，12-12 编好，没烧过）：JM 装成 C620，Chassis_3508 的代码基本不动，只改三个数——`CHASSIS_MPS_TO_RPM` 的减速比 19.2 → 7.75、`CHASSIS_WHEEL_MAX_RPM` 约 1500、`CHASSIS_CURRENT_LIMIT` ≤ 819（镜像限流 1 A）。兼容镜像下节点号就是电调 ID，节点号按现在这套排的话，还要把 `CHASSIS_FL_ESC_ID`、`CHASSIS_BR_ESC_ID` 改成 2、4。
+
+- 比原生好的：兼容层自带 100 ms 指令超时，JM 侧 CAN 丢帧也关桥；反馈的转子 rpm 一格合轮子 0.0135 rad/s（原生 0.1）；每个电机每 1 ms 一帧反馈。
+- 比原生差的：镜像限流 1 A（约 0.86 N·m/轮，3508 版现在约 1.1），要大得改 `config.h` 重编；C620 的反馈帧没有故障位，F405 看不到电机故障；兼容镜像下 yfoc-host 连不上、板上按键也不跑，节点号、校准都要先在原生下做；四台都要烧，还没上过板。
+- 这个工程按原生写：电机层（速度环、方向、限流）放在底盘模块里自己写，框架函数不变、只改内部；代价是 JM 固件要加指令超时（第 0 步「安全」）。要换回 c620 镜像，就是 Chassis_3508 改那三个数，不用这个工程。
+
+## 容易错的
+
+1. 这一路 CAN 只能接 JM，不能和大疆电调混接：C620 的反馈 `0x201`~`0x204` 正好是 JM 节点 1~4 的管理帧 ID（Byte0 当命令，0x03 SET_ZERO、0x07 SET_NODE_ID、0x08 SAVE 会改电机），大疆的控制帧 `0x200` 是 JM 的广播 DISABLE。
+2. 原生固件没有指令超时（第 0 步「安全」）。出力时只断 CAN 不断电，那台会一直出力。
+3. 方向要同时乘在反馈和输出上，只乘一边是正反馈。
+4. 目标速度别转 int16：3508 版 `MotorControl_SetTargetSpeed` 的参数是 int16 转子 rpm，换成 rad/s 再取整，一格就是 0.076 m/s。
+5. 单独测底盘（不接云台板）时，指令本来就是 RELAX（没有 0x110），robot.c 里 yaw RS05 20 ms 没应答也会把模式改成 RELAX。临时用调试变量给运动模式的话，要覆盖在 yaw 那段判断之后，测完删掉。
+6. `JM_IsOnline` 为 0 不一定是没反馈：有故障（闩锁的，驱动不发清故障，只能断电，或者接 C 板用 JM_test 的 `clear`）、多圈没建立也算离线，看 `fault`、`warning`。
