@@ -83,7 +83,8 @@ RESULT_NAMES = {0: "OK", 1: "INVALID_COMMAND", 2: "INVALID_STATE", 3: "OUT_OF_RA
 # Byte7 bit0~4 警告、bit5~6 外环、bit7 内环（1 电流）
 STATE_NAMES = {0: "DISABLED", 1: "READY", 2: "RUNNING", 3: "FAULT", 4: "CALIBRATING"}
 STATE_SHORT = {2: "RUN", 3: "FLT", 4: "CAL"}
-FAULT_BITS = {0: "过温", 1: "过流", 2: "过压", 3: "欠压", 4: "编码器", 5: "堵转", 6: "驱动器", 8: "位置",
+FAULT_BITS = {0: "过温", 1: "过流", 2: "过压", 3: "欠压", 4: "编码器", 5: "堵转 / 过载", 6: "驱动器",
+              7: "指令超时（1.8 租约到期，clear 清）", 8: "位置",
               9: "相线", 10: "校准", 11: "电流采样"}
 WARN_ABS_UNKNOWN = 0x10
 WARN_BITS = {0: "板温 ≥ 80 ℃", 1: "母线电压", 2: "限流中", 3: "限力矩中", 4: "多圈位置未建立"}

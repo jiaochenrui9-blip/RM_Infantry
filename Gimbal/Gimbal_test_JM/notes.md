@@ -2,14 +2,14 @@
 
 > 和 `Gimbal_test_RS05` 并列：同一套云台代码，只把两个云台电机换成 YHorizon-JM 驱动板（原生协议、直接给 Iq，驱动 `Shared/Devices/JM`），本体按开源那款原电机 WK4310H + 8:1 行星算。模式、控制、IMU、发射、上位机指令都和 RS05 版一样，这些的进度、调参记录、已知问题看 `Gimbal_test_RS05/notes.md`，这里只记不一样的地方。
 > JM 的协议、固件、实测见根目录 notes 最后 JM 那节；单电机测试用 `Device_Test/JM_test`。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-14 后来 目录整理：本工程从 `Test_Module/Gimbal/Gimbal_test_JM` 挪到 `Gimbal/Gimbal_test_JM`，CMake 的 `SHARED_DIR` 改成 `../../Shared`；代码没改，`.bin` 和挪之前逐字节相同，不用重烧。文中还在用的路径改了，旧记录里的路径按根目录 notes「2026-12-14 仓库目录重新分类」那节的对照表找。2026-12-14 建：从 Gimbal_test_RS05 复制、换成 JM，ARM 0 警告；没上板、没做主机仿真。
+> 最后更新：2026-12-17 两台云台电机都是 RS02 本体，都换成了 1.8 双编码器，校准过，节点号设好了（yaw 1、pitch 2），上板前第 1、2 条按这个改了；本工程的参数还是照 WK4310H 算的，要按 RS02 改回来（根目录 notes 12-15）。代码没改。2026-12-14 后来 目录整理：本工程从 `Test_Module/Gimbal/Gimbal_test_JM` 挪到 `Gimbal/Gimbal_test_JM`，CMake 的 `SHARED_DIR` 改成 `../../Shared`；代码没改，`.bin` 和挪之前逐字节相同，不用重烧。文中还在用的路径改了，旧记录里的路径按根目录 notes「2026-12-14 仓库目录重新分类」那节的对照表找。2026-12-14 建：从 Gimbal_test_RS05 复制、换成 JM，ARM 0 警告；没上板、没做主机仿真。
 
 ## 当前状态
 
 - 2026-12-14 建。ARM Debug 全量编译 0 警告，FLASH 76180 B、RAM 12136 B。没上板；没做主机仿真（HostTest_RS05 的电机模型是 RS05 的）。
 - 上板前要做的：
-  1. JM 固件加指令超时。原生固件没有：C 板停在断点、复位、死机、CAN 断了，电机一直保持最后一条电流，yaw 会一直转下去。加之前上板要架空、限流放小，停核、烧录前先切 RELAX。
-  2. 两台电机烧原生镜像，在 yfoc-host 里做编码器校准，节点号设 1（yaw）、2（pitch）。装到云台上以后标零：标零时云台朝正前方、炮管水平，中值就是 0（见「和 RS05 版的差别」）。
+  1. 指令超时：JM 固件 1.8 自带 50 ms 指令租约，不用自己加了。但租约到期后电机闩锁 bit7，`Shared/Devices/JM` 还不会发 CLEAR_FAULT，要补（根目录 notes 12-15「实时指令租约」）。补之前，出力时 C 板停在断点或者复位，电机闩锁以后只能断电，或者用 `JM_test` 的 `jm_watch.py clear` 手动清。
+  2. 电机这边做完了（2026-12-17）：两台都是 RS02 本体，烧的都是 1.8 的 `YH-JM-6012-dual`（自己开了第二颗编码器），编码器校准、游标零偏都标过，复位测过绝对角。yaw 是 UID 3435DC3C、节点号 1，pitch 是 UID 3435DD60、节点号 2，详见根目录 notes 12-16、12-17。还剩装到云台上以后标零：标零时云台朝正前方、炮管水平，中值就是 0（见「和 RS05 版的差别」）。本工程的参数是照 WK4310H + 8:1 算的（`GIMBAL_KT_NM_PER_A` 1.84，按 A 的量乘了 0.67 / 1.84），要按 RS02 改回来（根目录 notes 12-15）。
   3. 手转核方向，再调 PID、重测前馈（见「和 RS05 版的差别」）。
   4. 整车跑之前 F405 要跟着改（见「要知道的」最后一条）。
 - `tools/` 没拷：`Gimbal_test_RS05/tools` 的脚本按 `RS05_Motor_t` 的内存布局写（`csp_hold.py` 还发 RS05 私有协议），读这个工程的 ELF 会读错。上板时再按 `JM_Motor_t` 改 `gimbal_watch.py` 这些；单电机先用 `JM_test/tools/jm_watch.py`。
