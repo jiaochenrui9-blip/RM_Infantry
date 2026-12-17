@@ -9,8 +9,8 @@
 #include "PID.h"
 
 #define INS_CALIBRATE_SAMPLES    5000U     /* 到温后连续这么多个样本（约 5 s）用来标定，期间整车静止 */
-#define INS_SAMPLE_TIMEOUT_MS    10U       /* 超过这么久没有新样本，valid 置 0；隔了这么久才来的那个样本不积分（中间转了多少不知道） */
-#define INS_TEMP_PERIOD_MS       100U      /* 读温度、更新加热的周期。温度寄存器 1.28 s 才更新一次（手册 5.3.7） */
+#define INS_SAMPLE_TIMEOUT_MS    10U       /* 超过这么久没有新样本，valid 置 0、关加热；隔了这么久才来的那个样本不积分（中间转了多少不知道） */
+#define INS_TEMP_PERIOD_MS       100U      /* 更新加热的周期。每个样本都带着温度，但温度寄存器 1.28 s 才更新一次（手册 5.3.7） */
 #define INS_TEMP_BAND_C          0.25f     /* 标定期间温度要一直在目标 ±这么多以内（2 个 LSB），出去就从头标定 */
 #define INS_RAD_PER_DEG          0.0174532925f
 
@@ -23,6 +23,7 @@ static uint32_t ins_last_tick;          /* 最后一次处理样本的 tick，�
 static uint32_t ins_sample_us;          /* 最后一次处理的样本的 DRDY 时刻（INS_GyroDrdy 传进来的 us） */
 static float ins_gyro_sum[3];           /* 标定用的累加和，都在 C 板坐标系 */
 static float ins_acc_sum[3];
+static float ins_gyro_offset[3];        /* 陀螺仪零偏（C 板坐标系，°/s），标定完才有，之后每个样本先减它 */
 static InsFeedback_t ins_feedback;
 
 /* 正在读、或者读完还没处理的那个样本的 DRDY 时刻。DRDY 中断里写，主循环在样本 ready 时读：
@@ -30,8 +31,8 @@ static InsFeedback_t ins_feedback;
 static volatile uint32_t ins_drdy_us;
 
 static TIM_HandleTypeDef *ins_heat_tim; /* 加热电阻的 PWM（C 板 TIM10_CH1），INS_Init 传进来 */
-static PID_t ins_bmi088_temp_pid;       /* 温度环：target 目标温度，actual 最近一次读到的温度，out 占空比 0~1 */
-static uint32_t ins_temp_tick;          /* 上一次读温度的 tick */
+static PID_t ins_bmi088_temp_pid;       /* 温度环：target 目标温度，actual 最近一次算 PID 用的温度，out 占空比 0~1 */
+static uint32_t ins_temp_tick;          /* 上一次更新加热的 tick */
 
 /* 乘安装矩阵：C 板坐标系 → 云台头坐标系，原地改 */
 static void INS_Rotate(float v[3])
@@ -71,9 +72,7 @@ static void INS_RestartCalibration(void)
 }
 
 /* 标定：静止时角速度的平均就是零偏，加速度的平均就是重力方向。
-   零偏在 C 板坐标系里求、写回驱动（BMI088_Init 已把零偏清 0，所以这里累加的是原始角速度）。
-   所以只能标定一次：标定完再标，累加的是减过零偏的残差（≈ 0），SetGyroOffset 是覆盖，零偏就丢了；
-   以后要运行中重新标定，先 BMI088_SetGyroOffset(0, 0, 0)；
+   零偏在 C 板坐标系里求（累加的是没减零偏的角速度），存进 ins_gyro_offset；
    重力方向转到云台头坐标系后初始化姿态，标定完姿态就是对的，不用等 Mahony 从单位四元数慢慢收敛。 */
 static void INS_Calibrate(const BMI088_Data_t *sample)
 {
@@ -104,7 +103,10 @@ static void INS_Calibrate(const BMI088_Data_t *sample)
         INS_RestartCalibration();
         return;
     }
-    BMI088_SetGyroOffset(ins_gyro_sum[0] / n, ins_gyro_sum[1] / n, ins_gyro_sum[2] / n);
+    for (i = 0U; i < 3U; i++)
+    {
+        ins_gyro_offset[i] = ins_gyro_sum[i] / n;
+    }
     /* 标定时是静止的，角速度按 0 填；这样 valid 变 1 的这一刻，feedback 里已经是初始姿态 */
     INS_UpdateFeedback(zero_rate);
 }
@@ -132,13 +134,11 @@ uint8_t INS_Init(SPI_HandleTypeDef *hspi, TIM_HandleTypeDef *htim)
     return ins_init_status;
 }
 
-/* 读温度、算加热占空比（0~1，1 为满功率 0.58 W）。读温度是阻塞读，DMA 在跑时驱动返回 BMI088_ERR_BUSY。
-   读失败返回 0，到下一次读之前不加热 */
-static float INS_Temp_Update(void)
+/* 算加热占空比（0~1，1 为满功率 0.58 W）。温度无效（NAN）时返回 0、不进 PID：NAN 进了 PID 输出就是 NAN
+   （转成 uint32_t 的 CCR 没有定义），actual 也变成 NAN，标定时的温度检查（NAN 比较都是假）就放过去了 */
+static float INS_Temp_Update(float temp_c)
 {
-    float temp_c;
-
-    if (BMI088_ReadTemperature(&temp_c) != BMI088_OK)
+    if (isnan(temp_c))
     {
         return 0.0f;
     }
@@ -155,8 +155,8 @@ static void INS_SetPWM(float PWM)
 
 void INS_GyroDrdy(uint32_t now_us)
 {
-    /* 驱动拒绝时（上一个样本还没处理、正在读温度、没初始化）不记：这时记了，时刻就和缓冲区里的样本对不上。
-       SPI / DMA 出过错时，驱动会在这里自动复位重试 */
+    /* 驱动拒绝时（上一个样本还没读完或者还没处理、没初始化）不记：这时记了，时刻就和缓冲区里的样本对不上。
+       SPI / DMA 出错时驱动回到空闲，下一个 DRDY 照常启动 */
     if (BMI088_StartSample() == HAL_OK)
     {
         ins_drdy_us = now_us;
@@ -178,6 +178,7 @@ void INS_Update(uint32_t now_tick)
     BMI088_Data_t sample;
     uint32_t sample_us;
     uint32_t dt_us;
+    uint8_t i;
 
     /* 初始化失败：valid 一直为 0。不在这里重试，BMI088_Init 里的延时共约 85 ms，会卡住控制 */
     if (ins_init_status != BMI088_OK)
@@ -185,16 +186,21 @@ void INS_Update(uint32_t now_tick)
         return;
     }
 
-    /* 1. DRDY 中断启动的 DMA 读完了：取样本（C 板坐标系，已减零偏）。
-          先取时刻再处理：ProcessSample 最后清 ready，清完下一个 DRDY 就能启动采样、改写 ins_drdy_us */
+    /* 1. DRDY 中断启动的 DMA 读完了：取样本（C 板坐标系，没减零偏）。
+          先取时刻再取样本：GetSample 最后让驱动回到空闲，之后下一个 DRDY 就能启动采样、改写 ins_drdy_us */
     if (BMI088_IsSampleReady() != 0U)
     {
         sample_us = ins_drdy_us;
         dt_us = sample_us - ins_sample_us;
         ins_sample_us = sample_us;
-        BMI088_ProcessSample();
-        BMI088_GetData(&sample);
+        (void)BMI088_GetSample(&sample);
         ins_last_tick = now_tick;
+
+        if ((now_tick - ins_temp_tick) >= INS_TEMP_PERIOD_MS)
+        {
+            ins_temp_tick = now_tick;
+            INS_SetPWM(INS_Temp_Update(sample.temp_c));
+        }
 
         if (ins_calibrate_count < INS_CALIBRATE_SAMPLES)
         {
@@ -212,7 +218,11 @@ void INS_Update(uint32_t now_tick)
         }
         else
         {
-            /* 先转到云台头坐标系再解算，不要解算完再去换欧拉角 */
+            /* 减零偏，转到云台头坐标系再解算，不要解算完再去换欧拉角 */
+            for (i = 0U; i < 3U; i++)
+            {
+                sample.gyro_dps[i] -= ins_gyro_offset[i];
+            }
             INS_Rotate(sample.gyro_dps);
             INS_Rotate(sample.acc_g);
             /* dt 用相邻两个样本的时刻：样本按陀螺仪自己的时钟出（手册 ODR ±0.3 %），写死 1 ms 会把这个差积进角度。
@@ -225,17 +235,17 @@ void INS_Update(uint32_t now_tick)
         }
     }
 
-    /* 2. 读温度、更新加热占空比。按 tick 计，样本停了也接着读（读失败就关加热）。
-          放在处理样本之后：正常时离下一个 DRDY 还有 900 多 us，不和 DMA 抢 SPI */
-    if ((now_tick - ins_temp_tick) >= INS_TEMP_PERIOD_MS)
+    /* 2. 每次重算 valid：标定完、且最近 10 ms 内有新样本，采样恢复后自动回到 1，锁定交给云台。
+          没有新样本时关加热：温度是跟着样本读的，样本停了就不知道温度了；恢复后到下一次更新加热时接着加热 */
+    if ((now_tick - ins_last_tick) > INS_SAMPLE_TIMEOUT_MS)
     {
-        ins_temp_tick = now_tick;
-        INS_SetPWM(INS_Temp_Update());
+        INS_SetPWM(0.0f);
+        ins_feedback.valid = 0U;
     }
-
-    /* 3. 每次重算：标定完、且最近 10 ms 内有新样本。采样恢复后自动回到 1，锁定交给云台 */
-    ins_feedback.valid = ((ins_calibrate_count >= INS_CALIBRATE_SAMPLES) &&
-                          ((now_tick - ins_last_tick) <= INS_SAMPLE_TIMEOUT_MS)) ? 1U : 0U;
+    else
+    {
+        ins_feedback.valid = (ins_calibrate_count >= INS_CALIBRATE_SAMPLES) ? 1U : 0U;
+    }
 }
 
 void INS_GetFeedback(InsFeedback_t *feedback)

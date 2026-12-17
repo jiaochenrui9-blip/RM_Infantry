@@ -30,7 +30,6 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "robot.h"
-#include "USB.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -115,7 +114,6 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     Robot_Loop();
-    Usb_SendGyro();
   }
   /* USER CODE END 3 */
 }

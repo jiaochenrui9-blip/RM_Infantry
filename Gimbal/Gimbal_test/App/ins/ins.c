@@ -10,7 +10,7 @@
 
 #define INS_DT_S                 0.001f    /* INS_Update 的调用周期 */
 #define INS_CALIBRATE_SAMPLES    5000U     /* 到温后连续这么多个样本（约 5 s）用来标定，期间整车静止 */
-#define INS_SAMPLE_TIMEOUT_MS    10U       /* 超过这么久没有新样本，valid 置 0 */
+#define INS_SAMPLE_TIMEOUT_MS    10U       /* 超过这么久没有新样本，valid 置 0、关加热 */
 #define INS_TEMP_BAND_C          0.25f     /* 标定期间温度要一直在目标 ±这么多以内（2 个 LSB），出去就从头标定 */
 #define INS_RAD_PER_DEG          0.0174532925f
 
@@ -22,6 +22,7 @@ static uint32_t ins_calibrate_count;    /* 已用于标定的样本数，到 INS
 static uint32_t ins_last_tick;          /* 最后一次处理样本的 tick，正常时每毫秒跟着变 */
 static float ins_gyro_sum[3];           /* 标定用的累加和，都在 C 板坐标系 */
 static float ins_acc_sum[3];
+static float ins_gyro_offset[3];        /* 陀螺仪零偏（C 板坐标系，°/s），标定完才有，之后每个样本先减它 */
 static InsFeedback_t ins_feedback;
 
 static TIM_HandleTypeDef *ins_heat_tim; /* 加热电阻的 PWM（C 板 TIM10_CH1），INS_Init 传进来 */
@@ -65,9 +66,7 @@ static void INS_RestartCalibration(void)
 }
 
 /* 标定：静止时角速度的平均就是零偏，加速度的平均就是重力方向。
-   零偏在 C 板坐标系里求、写回驱动（BMI088_Init 已把零偏清 0，所以这里累加的是原始角速度）。
-   所以只能标定一次：标定完再标，累加的是减过零偏的残差（≈ 0），SetGyroOffset 是覆盖，零偏就丢了；
-   以后要运行中重新标定，先 BMI088_SetGyroOffset(0, 0, 0)；
+   零偏在 C 板坐标系里求（累加的是没减零偏的角速度），存进 ins_gyro_offset；
    重力方向转到云台头坐标系后初始化姿态，标定完姿态就是对的，不用等 Mahony 从单位四元数慢慢收敛。 */
 static void INS_Calibrate(const BMI088_Data_t *sample)
 {
@@ -98,7 +97,10 @@ static void INS_Calibrate(const BMI088_Data_t *sample)
         INS_RestartCalibration();
         return;
     }
-    BMI088_SetGyroOffset(ins_gyro_sum[0] / n, ins_gyro_sum[1] / n, ins_gyro_sum[2] / n);
+    for (i = 0U; i < 3U; i++)
+    {
+        ins_gyro_offset[i] = ins_gyro_sum[i] / n;
+    }
     /* 标定时是静止的，角速度按 0 填；这样 valid 变 1 的这一刻，feedback 里已经是初始姿态 */
     INS_UpdateFeedback(zero_rate);
 }
@@ -126,13 +128,11 @@ uint8_t INS_Init(SPI_HandleTypeDef *hspi, TIM_HandleTypeDef *htim)
     return ins_init_status;
 }
 
-/* 读温度、算加热占空比（0~1，1 为满功率 0.58 W）。读温度是阻塞读，要在 DMA 空闲时调（BMI088_StartSample 之前），
-   DMA 在跑时驱动返回 BMI088_ERR_BUSY。读失败返回 0，这一周期不加热 */
-static float INS_Temp_Update(void)
+/* 算加热占空比（0~1，1 为满功率 0.58 W）。温度无效（NAN）时返回 0、不进 PID：NAN 进了 PID 输出就是 NAN
+   （转成 uint32_t 的 CCR 没有定义），actual 也变成 NAN，标定时的温度检查（NAN 比较都是假）就放过去了 */
+static float INS_Temp_Update(float temp_c)
 {
-    float temp_c;
-
-    if (BMI088_ReadTemperature(&temp_c) != BMI088_OK)
+    if (isnan(temp_c))
     {
         return 0.0f;
     }
@@ -150,6 +150,7 @@ static void INS_SetPWM(float PWM)
 void INS_Update(uint32_t now_tick)
 {
     BMI088_Data_t sample;
+    uint8_t i;
 
     /* 初始化失败：valid 一直为 0。不在这里重试，BMI088_Init 里的延时共约 85 ms，会卡住控制 */
     if (ins_init_status != BMI088_OK)
@@ -157,15 +158,11 @@ void INS_Update(uint32_t now_tick)
         return;
     }
 
-    /* 0. 先读取BMI088的温度值，然后设置占空比。上一周期启动的 DMA 早就读完了，这时 SPI 空闲 */
-    INS_SetPWM(INS_Temp_Update());
-
-    /* 1. 上一周期启动的 DMA 读完了：取样本（C 板坐标系，已减零偏） */
-    if (BMI088_IsSampleReady() != 0U)
+    /* 1. 上一周期启动的 DMA 读完了：取样本（C 板坐标系，没减零偏），用样本带的温度更新加热占空比 */
+    if (BMI088_GetSample(&sample) != 0U)
     {
-        BMI088_ProcessSample();
-        BMI088_GetData(&sample);
         ins_last_tick = now_tick;
+        INS_SetPWM(INS_Temp_Update(sample.temp_c));
 
         if (ins_calibrate_count < INS_CALIBRATE_SAMPLES)
         {
@@ -183,7 +180,11 @@ void INS_Update(uint32_t now_tick)
         }
         else
         {
-            /* 先转到云台头坐标系再解算，不要解算完再去换欧拉角 */
+            /* 减零偏，转到云台头坐标系再解算，不要解算完再去换欧拉角 */
+            for (i = 0U; i < 3U; i++)
+            {
+                sample.gyro_dps[i] -= ins_gyro_offset[i];
+            }
             INS_Rotate(sample.gyro_dps);
             INS_Rotate(sample.acc_g);
             Attitude_Update(&sample, NULL, INS_DT_S);
@@ -191,12 +192,20 @@ void INS_Update(uint32_t now_tick)
         }
     }
 
-    /* 2. 不管这周期有没有样本都启动下一次。SPI / DMA 出过错时，驱动会在这里自动复位重试 */
+    /* 2. 不管这周期有没有样本都启动下一次。SPI / DMA 出错后驱动回到空闲，这里接着启动 */
     (void)BMI088_StartSample();
 
-    /* 3. 每周期重算：标定完、且最近 10 ms 内有新样本。采样恢复后自动回到 1，锁定交给云台 */
-    ins_feedback.valid = ((ins_calibrate_count >= INS_CALIBRATE_SAMPLES) &&
-                          ((now_tick - ins_last_tick) <= INS_SAMPLE_TIMEOUT_MS)) ? 1U : 0U;
+    /* 3. 每周期重算 valid：标定完、且最近 10 ms 内有新样本，采样恢复后自动回到 1，锁定交给云台。
+          没有新样本时关加热：温度是跟着样本读的，样本停了就不知道温度了 */
+    if ((now_tick - ins_last_tick) > INS_SAMPLE_TIMEOUT_MS)
+    {
+        INS_SetPWM(0.0f);
+        ins_feedback.valid = 0U;
+    }
+    else
+    {
+        ins_feedback.valid = (ins_calibrate_count >= INS_CALIBRATE_SAMPLES) ? 1U : 0U;
+    }
 }
 
 void INS_GetFeedback(InsFeedback_t *feedback)

@@ -14,6 +14,7 @@
 #include "robot_cmd.h"
 #include "pc_link_dma.h"
 #include "ins.h"
+#include "USB.h"
 #include "tim.h"
 
 /* 每路 CAN 只能有一个 manager，这路上的所有电机都注册进来（见根目录 notes.md 第 2 节）。
@@ -139,6 +140,9 @@ void Robot_Loop(void)
 
     /* 三个大疆电机合成一帧 0x200；第四槽为零。CAN2 邮箱与 CAN1 独立。 */
     (void)DJI_MotorManager_SendAll(&robot_can2);
+
+    /* 4. 调试：USB 虚拟串口每 20 ms 发一次 yaw 角速度（VOFA） */
+    Usb_SendGyro(&imu);
 }
 
 /* HAL 的 CAN 接收回调：每次读一帧，按总线交给对应的 manager。
@@ -163,7 +167,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     }
 }
 
-/* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（读完加速度计接着读陀螺仪，读完才置 ready），不转就永远没有样本。 */
+/* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（一段读完在这里接着启动下一段，最后一段读完才 ready），不转就永远没有样本。 */
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     BMI088_SPI_TxRxCpltCallback(hspi);

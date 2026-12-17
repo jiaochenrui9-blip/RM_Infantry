@@ -254,6 +254,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-12-07 | `Link/pc_link.c` 拆帧去掉 10 个状态的 enum 和 `pc_link_len`，只按已收字节数 `pc_link_pos` 拆：收齐 5 字节帧头校验 CRC8 和长度，收齐 len + 9 字节校验 CRC16；`PcLink_Resync` 改成在帧头后 4 字节里找 0xA5、memmove 到开头（不再递归喂回去）。行为、对外接口不变。只有 Gimbal_test_RS05 编了它 | Gimbal_test_RS05 ARM Debug 0 警告，FLASH 76392 → 76284 B，RAM 12128 → 12120 B；电脑上新旧两版喂同一串字节，每个字节后状态和结果都一致（定向 50 项、随机约 2.3 亿字节），8 种故意改坏的版本都报得出来；同日夜里烧了（发 CAR_STATUS 正常，和拆帧无关）；12-08 Pi_Bridge 1c 在板子上验了收帧：Pi 每 100 ms 发一帧心跳，61 s 609 帧全回（只收过干净的心跳帧，噪声、重同步只在电脑上验过） |
 | 2026-12-12 | 新增 `Shared/Devices/JM/jm.c/.h`：YHorizon-JM 驱动板原生协议的备用驱动，接口同 RS05，只用直接 Iq（设计见最后 JM 那节「原生备用驱动」）。`BSP/can_bus.h` 只改注释：过滤器分组加 JM（CAN1 组 3、CAN2 组 17）。Gimbal_test_RS05 编了 jm.c 但没调用（CMakeLists 同日后来加的，链接时裁掉） | jm.c 按 Gimbal_test_RS05 的编译选项单独编 ARM 0 警告，加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion -O2` 也是 0；Gimbal_test_RS05 改了 can_bus.h 以后全量重编 0 警告；主机仿真对资料包原样的原生 comm.c 87 项全过（`jm_test\tools\native_sim`）；Gimbal_test_RS05 加上 jm.c 后全量编 0 警告，`.bin` 和加之前逐字节相同；没上板 |
 | 2026-12-14 | 只改注释（仓库目录整理）：`Link/chassis_link.h` 两处原来写 `F405_Project`，改成「F405 的两个底盘工程」（第二处带上 Chassis_3508、Chassis_JM 两个名字，原来括号里的「RS05 那台车」去掉）。`Devices/BMI088/README.md` 讲 DRDY 的那句：`F405_Project` 改成 F405 的两个底盘工程，补上 Gimbal_test_JM、Gimbal_F405_JM 也用 EXTI。Shared 的代码别的没动；各工程引用 Shared 的相对路径统一成 `../../Shared`（见本节开头） | 11 个 ARM 工程整理前后各编一遍，0 警告，`.bin` 逐字节相同 |
+| 2026-12-17 | `Devices/BMI088` 重写（详见最后 12-17 那节）：对外只剩 Init / StartSample / IsSampleReady / GetSample 和两个 SPI 回调，删了阻塞读温度、`CalibrateGyro`、`SetGyroOffset` 等和两层拷贝；温度每 100 个样本接一段进 DMA 链（读失败时下一个样本接着读），`BMI088_Data_t` 只剩 `acc_g`、`gyro_dps`（不减零偏）、`temp_c`（最近一次读到的，无效时 NAN）；换算改成乘「整数 / 32768」，加速度计按手册公式（5461.3 LSB/g，原来用典型值 5460）。`BMI088_Status_t` 去掉 NULL / DATA / BUSY，其余数值不变。`Algorithm/Attitude.c/.h` 删了没人调的 `Attitude_CollectStartupAverage`。6 个工程的 ins、5 个工程的 USB、robot.c、main.c 跟着改 | 6 个 ARM 工程 0 警告，text 各少约 1.1~1.2 KB；HostTest、HostTest_RS05、CarSim 照旧全过；临时目录里接假 BMI088 的主机测试（驱动 792 项、两种 ins 23 + 18 项）全过；没烧、没上板 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
 
@@ -1023,3 +1024,51 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
   - −12.57 ~ −8.13、+10.20 ~ +12.57 这两段没测。装上云台以后，pitch 那 66° 要是落在这两段里，就在那里补测几次复位。
   - 游标余量：上位机不打印，RAM 里的采样被方向验证覆盖了，算不出来。
   - 装上云台以后标零。
+
+## 2026-12-17 BMI088 驱动精简：去掉阻塞读和拷贝，温度隔 100 个样本进一次 DMA 链（ARM 0 警告、主机上验过；没烧、没上板）
+
+先做了分析（下面「改之前的分析」），同日按它改了。
+
+- 驱动（`Shared/Devices/BMI088`，BMI088.c 623 → 303 行）：
+  - 对外只剩 `BMI088_Init`、`BMI088_StartSample`、`BMI088_IsSampleReady`、`BMI088_GetSample` 和两个 SPI 回调。删了 `ReadID`（并进 Init）、`ReadTemperature`、`CalibrateGyro`、`ReadGyroRawBlocking`、`ClearSampleReady`、`SetGyroOffset`；`ProcessSample` + `GetData` 并成 `GetSample`。`BMI088_Status_t` 去掉没人返回的 NULL / DATA / BUSY，剩下的数值没变，`gimbal_watch.py` 的 `BMI088_NAMES` 跟着删了 3、7、8。
+  - 一个状态 NOT_INIT / IDLE / ACC / GYRO / TEMP / READY。一个样本两段 DMA：加速度计 8 字节（地址字节 0x92）→ 陀螺仪 7 字节（0x82）；每 100 个样本（`BMI088_TEMP_EVERY`，1 kHz 时约 100 ms）再接一段温度 4 字节（0xA2）。各段共用一个 TX（[0] 写地址，后面 0xFF），各有一个 RX。READY 期间不启动下一次，GetSample 直接从 RX 解析。DMA 启动失败或 SPI 出错回调：拉高片选、回 IDLE，下一次 StartSample 照常。
+  - 温度隔 100 个样本读一次：一开始写成每个样本都读，同日改了。寄存器 1.28 s 才更新一次（手册 5.3.7），每个都读是白读，估计每个样本多占 CPU 约 1%、READY 晚 15~20 µs。现在和每个样本都读比，用到的温度最多晚 100 ms。
+    - 计数 `BMI088_TEMP_SKIP` 只在温度段读完时重新置数。读温度失败（启动失败、出错回调）时它还是 0，这个样本作废，下一个样本接着读。所以 READY 时 TEMP_RX 里总是完整读过一次的温度，初始化后第一个样本就读。
+    - 不读温度的样本，TEMP_RX 不动，GetSample 照样从它解析，不用另存一份。
+  - `BMI088_Data_t` 只剩 `acc_g`、`gyro_dps`（没减零偏）、`temp_c`（最近一次读到的温度；TEMP_MSB 0x80 无效时 NAN）。
+  - 换算改成乘「整数 / 32768」，float 里没有舍入误差。原来除以 16.384，它在 float 里存不准，−32768 换出来是 −1999.99988。加速度计按手册 5.3.4 的公式，±6 g 是 5461.3 LSB/g；原来用表里的典型值 5460，所以现在的数比原来小 0.024 %。姿态解算只用加速度的方向，0.8~1.2 g 的标定检查也不受影响。
+  - 初始化：阻塞读写并成 `ReadReg`、`WriteReg`，每次只调一次 HAL。`WriteReg` 写完都等 1 ms，盖住三条要求：两次写之间的间隔（挂起模式 1000 µs）、加速度计软复位后的 1 ms 启动、ACC_PWR_CTRL 写完后的 450 µs。手册没要求的 2 ms、5 ms 去掉了，陀螺仪三条中断配置原来连着写，现在也隔开了。总共 77~92 ms（`HAL_Delay(n)` 实际等 n ~ n+1 ms），注释里的「约 85 ms」不用改。
+- ins（6 个工程）：
+  - 零偏挪进 ins（`ins_gyro_offset`），标定完写入，之后每个样本先减它。标定累加的是没减零偏的角速度，原来「只能标定一次」的限制没了。
+  - 温度用样本带的 `temp_c`。DRDY 那三个工程（Gimbal_test_RS05、Gimbal_test_JM、Gimbal_F405_JM）还是每 100 ms 算一次 PID，dt 0.1 s；主循环那三个（Gimbal_test、Chassis_3508、Chassis_JM）还是每个样本算一次，dt 0.001 s。
+  - 温度为 NAN 时不进 PID，占空比给 0；一次无效读数会在接下来 100 个样本里一直是 NAN，这段时间不加热。超过 10 ms 没有新样本就关加热，和 valid 置 0 用的是同一个判断。
+- USB（5 个工程）：
+  - 改成 `Usb_SendGyro(const InsFeedback_t *)`，从 main.c 挪到 robot.c 的 Robot_Loop 末尾。main.c 的 USER CODE 段只剩 `Robot_Init` / `Robot_Loop`。
+  - 发的东西也换了：原来是驱动里板子 Z 轴角速度，现在是 ins 的 `yaw_rate_dps`（绕竖直轴，云台头 / 底盘坐标系），valid 为 0 时不发。换的原因是驱动不再存样本，USB 只能从 ins 拿。底盘的 robot.c 为此多了一句 `INS_GetFeedback(&imu)`。
+  - 各工程 notes 里「主循环调 `Usb_SendGyro()`、发 C 板 Z 轴角速度」那些写的是改之前的样子。
+- `Attitude_CollectStartupAverage` 删了：它死等样本、没有超时，也没有地方调用。
+- 验证：
+  - 6 个 ARM 工程 0 警告。text 都少了约 1.2 KB：Gimbal_test 40424 → 39180，Gimbal_test_RS05 75948 → 74740，Gimbal_test_JM 75844 → 74636，Gimbal_F405_JM 76828 → 75620，Chassis_3508 65008 → 63812，Chassis_JM 63552 → 62352；bss 少了 56、64 B。Gimbal_test_JM 的两个数都不含 robot.c 里另一处还没提交的改动（`Robot_ShouldRun`，带上它是 74680）。
+  - HostTest、HostTest_RS05 都是 15 过 1 跳过，CarSim 14 个全过。这三个都不编 BMI088 / ins，跑它们只是确认别的地方没被碰坏。改成隔 100 个样本读温度以后没再跑：那次只改了 BMI088.c 和几处注释。
+  - 新写了一套主机测试，放在临时目录、没进仓库。用一个假 BMI088 接真的 BMI088.c、Gimbal_F405_JM 和 Gimbal_test 的 ins.c、Attitude.c、PID.c。假芯片模拟了两颗芯片的寄存器和片选、加速度计 I2C / SPI 模式的切换、软复位和切功耗模式后要等的时间、两次写之间的间隔。
+    - 驱动 792 项（大多是逐个样本查读了几段）：初始化顺序和回读；同一颗芯片相邻两次写至少隔 1 ms（实测最短 1004 µs）；几种初始化失败；三段 DMA 的地址、长度、片选；ready 期间拒绝启动；正负数换算；温度换算（含手册表里的 85 ℃、−40 ℃ 和 0x80 无效）；读过温度后 99 个样本只有两段、温度是上次的，第 100 个再读，1000 个样本正好 2010 次 DMA；第一个样本的温度段启动失败时不 ready、下一个样本重读；DMA 启动失败、出错回调之后能恢复，温度没读成的话下一个样本接着读。
+    - DRDY 版 ins 23 项、主循环版 ins 18 项：升温；温度无效时关加热，PID 不进 NAN；标定出的零偏；减零偏后绕 z 轴转 1 s 的角度；DRDY 握手；样本停 10 ms 不动、停 11 ms 关加热且 valid 置 0；恢复后第一个样本不积分。
+    - 三组全过。故意改坏 6 处都能报出来：写完不等、不判 0x80、每个样本都读温度、温度段一启动就算读过（读失败就不重读了）、不判 NAN、样本停了不关加热。不判 NAN 那次，温度无效时标定照样往下计数，确认了 NAN 会让标定的温度检查放行。
+- 上板要看：`ins_init_status` 是 0；温度稳在 40 ℃（加热 PID 现在用的是样本里的温度）；DRDY 版 `period_us` 还是 1 ms 左右，每 100 个样本有一个 READY 晚 15~20 µs（估的）；VOFA 的 I0 现在是 yaw 角速度，标定完才有数。
+
+### 改之前的分析
+
+- 阻塞读：运行时只剩 `BMI088_ReadTemperature`（ins 100 ms 一次）。`BMI088_ReadGyroRawBlocking` 只被 `BMI088_CalibrateGyro` 调，`CalibrateGyro` 没人调（10-29 起零偏是 ins 用 DMA 样本求、`SetGyroOffset` 写回的）；`BMI088_ClearSampleReady`、`Attitude_CollectStartupAverage` 也没人调。初始化的阻塞读写要留（只跑一次、要按手册等延时、要回读校验），acc / gyro 各 3 个读写函数可以并成 `ReadReg`、`WriteReg` 两个，每次一个 HAL 调用（现在一个字节调一次）。
+- 拷贝：`BMI088_SAMPLE_ACC_RX / GYRO_RX`（中断里 memcpy）和 `ProcessSample` 里关中断拷的 `acc_copy / gyro_copy` 都多余：`StartSample` 在 ready 清掉之前返回忙，ready 期间 DMA 不会写 RX 缓冲区，直接从 RX 解析就行。`BMI088_Data_t` 里的 `acc_raw`、`gyro_raw`、`acc_id`、`gyro_id`、`temperature` 驱动外面没人读；`initialized` 只有 5 个 USB.c 在用。
+- 打算的样子：
+  - 一个状态 NOT_INIT / IDLE / ACC / GYRO / TEMP / READY，代替 `BMI088_STATE` + `BMI088_SAMPLE_READY` + `initialized`；ERROR（下一次 StartSample 就改回 IDLE）、READING_TEMP 不要。
+  - 温度当第三段接在 DMA 链里（0x22 起 2 字节，加地址、dummy 共 4 字节），初始化以后只有 DMA 链用 SPI，读温度的关中断加锁、返回忙都没了。
+  - `ProcessSample` + `GetData` 并成 `GetSample(out)`：READY 时解析进 out、置 IDLE。`BMI088_Data_t` 只留 `acc_g`、`gyro_dps`、`temp_c`；`Attitude_Update` 只用前两个，签名不用改。
+  - 灵敏度的两个 switch 换成宏：陀螺仪 `32768 / (2000 >> range)` 正好是表里 5 个值；加速度计按手册公式（5.3.4）`32768 / (1.5 × 2^(range+1))` 是 5461.3，表里是典型灵敏度 5460。
+  - 零偏可以挪到 ins 自己存、自己减，驱动只读和换算；ins 里“只能标定一次”那个坑也就没了。
+- 改的时候要注意：
+  - 温度跟着采样走以后，采样停了（10 ms 没样本）或温度无效（TEMP_MSB 0x80，手册 5.3.7）要关加热。现在是按 tick 单独阻塞读，采样停了也照样控温。无效给 NAN 的话要先判 isnan 再进 PID：NAN 怎么比都是假，`pid.actual` 成了 NAN，标定前 ±0.25 ℃ 的判断就会放行。
+  - 每个样本多一段 4 字节 DMA。按 11-21 在 Gimbal_test_RS05 上量的（两次 DMA 完成中断共 13.6 µs、启动一次 DMA 约 5 µs，-O0）估，READY 晚 15~20 µs。温度寄存器 1.28 s 才更新一次，嫌多就在驱动里计数，每 N 个样本接一次温度段。
+  - ins 里先取 `ins_drdy_us`、再 `GetSample` 的顺序不能变（GetSample 置 IDLE 以后下一个 DRDY 就会改写它）。
+  - 接口一改，6 个工程的 ins.c、5 个 USB.c、Attitude.c 都要跟着改；`BMI088_Status_t` 的数值不动（`gimbal_watch.py` 的 `BMI088_NAMES` 按数值翻译 `ins_init_status`）。
+- 顺带查到：手册 6.1 节要求连续两次写寄存器之间至少 2 µs（SPI 时序表的 tIDLE_wacc，正常模式）。陀螺仪三条中断配置（INT_IO_CONF、INT_IO_MAP、INT_CTRL）是连着写的，中间只隔 HAL 调用本身的时间；C 板上初始化成功过（三条都在回读校验里）。

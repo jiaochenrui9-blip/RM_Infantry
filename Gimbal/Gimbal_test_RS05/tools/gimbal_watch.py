@@ -132,8 +132,8 @@ INERTIA_MAX = 0.1               # set inertia 的上限（kg·m²）：yaw 车�
 MODE_NAMES = {0: "无力", 1: "编码器闭环", 2: "IMU 闭环"}
 CHASSIS_MODE_NAMES = {0: "无力", 1: "不跟随", 2: "跟随", 3: "小陀螺"}   # chassis_link.h 的 ChassisMode_e
 POSITIVE = {"yaw": "俯视逆时针", "pitch": "抬头"}       # 两个轴的正方向（gimbal_config.h 开头）
-BMI088_NAMES = {0: "正常", 1: "加速度计 ID 不对", 2: "陀螺仪 ID 不对", 3: "空指针", 4: "SPI 出错",
-                5: "配置回读不对", 6: "还没初始化", 7: "数据不对", 8: "忙"}
+BMI088_NAMES = {0: "正常", 1: "加速度计 ID 不对", 2: "陀螺仪 ID 不对", 4: "SPI 出错",
+                5: "配置回读不对", 6: "还没初始化"}
 STATE_NAMES = {0: "Reset（停止）", 1: "Cali（标定）", 2: "Motor（运行）"}
 FAULT_BITS = ["欠压", "三相电流", "过温", "磁编码", "堵转过载", "未标定"]
 LEC_NAMES = ["无错误", "填充错误", "格式错误", "没有应答", "隐性位错误", "显性位错误", "CRC 错误", "（软件设置）"]

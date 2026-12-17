@@ -57,58 +57,6 @@ void Attitude_Init(void)
     ATTITUDE_DATA.q0 = 1.0f;
 }
 
-uint8_t Attitude_CollectStartupAverage(Attitude_StartupAverage_t *average)
-{
-    BMI088_Data_t imu;
-    IST8310_Data_t mag;
-    float acc_sum[3] = {0.0f};
-    float mag_sum[3] = {0.0f};
-    uint16_t acc_count = 0u;
-    uint16_t mag_count = 0u;
-
-    if (average == NULL)
-    {
-        return 0u;
-    }
-
-    while ((acc_count < 500u) || (mag_count < 50u))
-    {
-        if (BMI088_IsSampleReady() != 0u)
-        {
-            BMI088_ProcessSample();
-            BMI088_GetData(&imu);
-
-            if (acc_count < 500u)
-            {
-                acc_sum[0] += imu.acc_g[0];
-                acc_sum[1] += imu.acc_g[1];
-                acc_sum[2] += imu.acc_g[2];
-                acc_count++;
-            }
-        }
-
-        if (IST8310_Update() != 0u)
-        {
-            if (IST8310_GetValidData(&mag) != 0u && mag_count < 50u)
-            {
-                mag_sum[0] += mag.mag_uT[0];
-                mag_sum[1] += mag.mag_uT[1];
-                mag_sum[2] += mag.mag_uT[2];
-                mag_count++;
-            }
-        }
-    }
-
-    average->acc_g[0] = acc_sum[0] / (float)acc_count;
-    average->acc_g[1] = acc_sum[1] / (float)acc_count;
-    average->acc_g[2] = acc_sum[2] / (float)acc_count;
-    average->mag_uT[0] = mag_sum[0] / (float)mag_count;
-    average->mag_uT[1] = mag_sum[1] / (float)mag_count;
-    average->mag_uT[2] = mag_sum[2] / (float)mag_count;
-
-    return 1u;
-}
-
 uint8_t Attitude_InitializeQuaternion(const Attitude_StartupAverage_t *average)
 {
     float ax;

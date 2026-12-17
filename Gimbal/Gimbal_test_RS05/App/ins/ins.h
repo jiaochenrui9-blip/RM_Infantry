@@ -26,8 +26,8 @@ void INS_GyroDrdy(uint32_t now_us);
 uint8_t INS_IsSampleReady(void);
 /* 最后一次处理的样本的时刻（INS_GyroDrdy 记的 us）。 */
 uint32_t INS_GetSampleUs(void);
-/* 有新样本就调（每个样本一次）：处理样本、姿态解算，dt 用相邻两个样本的时刻；每 100 ms 读一次温度、更新加热占空比。
-   采样停了也要每 1 ms 调一次，温度才会接着读、valid 才会变 0。
+/* 有新样本就调（每个样本一次）：处理样本、姿态解算，dt 用相邻两个样本的时刻；每 100 ms 用样本带的温度更新一次加热占空比。
+   采样停了也要每 1 ms 调一次：超过 10 ms 没有新样本就关加热、valid 变 0。
    上电后先升温（要接 24 V）；温度在目标 ±0.25 ℃ 内连续 5000 个样本（约 5 s，期间整车静止）才标定好零偏和初始姿态。
    上电 INS_HEAT_TIMEOUT_MS 后还没到温（比如没接 24 V），就不管温度直接标定。标定完不再看温度。 */
 void INS_Update(uint32_t now_tick);

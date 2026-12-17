@@ -27,7 +27,6 @@ typedef struct
 
 /* The BMI088 and IST8310 axes must both use the same body coordinate system. */
 void Attitude_Init(void);
-uint8_t Attitude_CollectStartupAverage(Attitude_StartupAverage_t *average);
 uint8_t Attitude_InitializeQuaternion(const Attitude_StartupAverage_t *average);
 /* 没有磁力计时用：只用加速度（静止时的平均值）初始化，roll / pitch 由重力方向算，yaw 置 0。
    加速度的模不在 0.8~1.2 g 时返回 0，姿态不变。 */

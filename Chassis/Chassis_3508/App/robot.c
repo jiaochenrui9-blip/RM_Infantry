@@ -14,6 +14,7 @@
 #include "user_math.h"
 #include "BMI088.h"
 #include "ins.h"
+#include "USB.h"
 
 /* yaw RS05 超过这么久没回反馈（或者报了故障）就 RELAX：云台相对角停在旧值上，坐标变换、跟随都会转错。
    云台板每 1 ms 给它发一帧指令，它每帧都回，正常最多隔 2 ms */
@@ -67,6 +68,7 @@ void Robot_Init(void)
 void Robot_Loop(void)
 {
     uint32_t now = HAL_GetTick();
+    InsFeedback_t imu;
     ChassisCmd_t cmd;
 
     if (now == robot_last_tick)
@@ -75,8 +77,9 @@ void Robot_Loop(void)
     }
     robot_last_tick = now;
 
-    /* 0. 传感器：IMU 采样和姿态解算。底盘还没用它，结果在调试器里看 ins.c 的 ins_feedback */
+    /* 0. 传感器：IMU 采样和姿态解算。底盘控制还没用它，只在第 4 步经 USB 发 yaw 角速度 */
     INS_Update(now);
+    INS_GetFeedback(&imu);
 
     /* 1. 指令：模式、平移速度是云台主控经 0x110 发来的（10 ms 一帧），超时给 RELAX。
           云台相对角不用 0x110 里的，用 yaw RS05 每 1 ms 回给云台板的反馈自己算，和云台板 gimbal.c 的 Gimbal_AxisRead 同一个算法 */
@@ -94,6 +97,9 @@ void Robot_Loop(void)
 
     /* 3. 发送：所有模块算完后，底盘电机所在的 CAN1 每周期只发一次。CAN2 不发 */
     (void)DJI_MotorManager_SendAll(&robot_can1);
+
+    /* 4. 调试：USB 虚拟串口每 20 ms 发一次 yaw 角速度（VOFA） */
+    Usb_SendGyro(&imu);
 }
 
 /* HAL 的 CAN 接收回调：每次读一帧，交给这路上的每个驱动，各自按 ID 只处理自己的帧。
@@ -119,7 +125,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     }
 }
 
-/* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（读完加速度计接着读陀螺仪，读完才置 ready），不转就永远没有样本。 */
+/* HAL 的 SPI 回调：BMI088 的 DMA 读取靠它往下走（一段读完在这里接着启动下一段，最后一段读完才 ready），不转就永远没有样本。 */
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     BMI088_SPI_TxRxCpltCallback(hspi);
