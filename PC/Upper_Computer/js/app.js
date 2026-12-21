@@ -47,6 +47,7 @@
   /* ===================== 状态 ===================== */
   const st = {
     mode: L.MODE.RELAX, lastActiveMode: L.MODE.FOLLOW,
+    prevMode: L.MODE.FOLLOW, // 最近一次的非无力模式 (含小陀螺), 手柄 X 从无力切回去用
     estop: false, estopRepeat: 0, friction: false,
     estopSync: false,       // 这次连接里按过急停 / 解除: 车回的急停位和这边对不上就补发急停帧
     estopSeqs: new Set(),   // 当前急停状态下发出去的急停帧的 seq, 用来认应答
@@ -180,6 +181,7 @@
     if (st.mode === id) return;
     st.mode = id;
     if (id !== L.MODE.RELAX && id !== L.MODE.SPIN) st.lastActiveMode = id;
+    if (id !== L.MODE.RELAX) st.prevMode = id;
     renderModes();
     if (!quiet) logEvent(`模式 → ${modeById(id).name} (${modeById(id).en})`);
   }
@@ -260,7 +262,7 @@
 
   /* ---------- 手柄方案 (墨将 彩虹2 PRO, XInput) ----------
    * RB (背键 M2) 开火, LB (背键 M1) 瞄准微调 (云台速率减半; C 板没有自瞄), L3 / R3 (背键 M3 / M4) 加速 / 减速,
-   * A 摩擦轮, Y 小陀螺, X 无力, B 云台回中, 十字 ↑↓ 档位、← 跟随、→ 不跟随,
+   * A 摩擦轮, Y 小陀螺, X 无力 / 切回无力前的模式 (开机是跟随), B 云台回中, 十字 ↑↓ 档位、← 跟随、→ 不跟随,
    * View 急停 (急停中长按解除), Menu 使能 (无力 → 上次的模式; 长按切无力),
    * LT / RT 底盘左转 / 右转: 发控制帧的 wz (模拟量, 扳得越深越快, 逆时针为正), 云台不动。
    * 现在的 C 板 robot_cmd.c 第 5 步不用 wz、板间帧 0x110 也没有 wz, 要固件跟着改才转得起来。 */
@@ -272,7 +274,11 @@
     switch (b) {
       case 'a': toggleFriction(); buzz(st.friction ? 160 : 60, 0.35, 0.6); break;
       case 'b': recenter(); buzz(60, 0.2); break;
-      case 'x': setMode(L.MODE.RELAX); buzz(200, 0.5); break;
+      case 'x': // 无力 ⇄ 原来的模式: 不跟随进无力再按回不跟随, 跟随回跟随, 开机先回跟随
+        if (st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX); buzz(200, 0.5); }
+        else if (st.estop) toast('急停中: 先长按 View 解除');
+        else { setMode(st.prevMode); buzz(120, 0.5); }
+        break;
       case 'y': toggleSpin(); buzz(90, 0.4); break;
       case 'up': setLevel(cfg.level + 10); break;
       case 'down': setLevel(cfg.level - 10); break;
@@ -726,7 +732,7 @@
     [['rb'], 'RB / M2', '开火 (按住一直拨)'], [['lb'], 'LB / M1', '瞄准 · 云台减速'],
     [['lt', 'rt'], 'LT / RT', '底盘左转 / 右转'], [['l3', 'r3'], 'L3 / R3', '加速 / 减速'],
     [['a'], 'A', '摩擦轮'], [['y'], 'Y', '小陀螺'],
-    [['x'], 'X', '无力'], [['b'], 'B', '云台回中'],
+    [['x'], 'X', '无力 ⇄ 原模式'], [['b'], 'B', '云台回中'],
     [['up', 'down'], '↑ / ↓', '速度档位'], [['left', 'right'], '← / →', '跟随 / 不跟随'],
     [['back'], 'View', '急停 (长按解除)'], [['start'], 'Menu', '使能 (长按无力)'],
   ];
