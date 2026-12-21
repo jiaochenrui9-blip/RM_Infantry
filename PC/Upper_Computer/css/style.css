@@ -300,6 +300,35 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bord
   background: var(--panel-solid); border: 1px solid var(--line2); box-shadow: 0 10px 40px rgba(0, 0, 0, .5); transition: opacity .3s;
 }
 
+/* ---------------- 手柄方案 ---------------- */
+.pad-only, .card.padviz, .pad-hint, .help-pad { display: none; }
+html[data-scheme="pad"] .pad-only { display: block; }
+html[data-scheme="pad"] .help-pad { display: block; }
+html[data-scheme="pad"] .deck .card.padviz { display: flex; grid-column: span 3; }
+html[data-scheme="pad"] .deck .card.kb, html[data-scheme="pad"] .deck .card.mouse, html[data-scheme="pad"] .deck .card.joy { display: none; }
+html[data-scheme="pad"] .lock-hint:not(.pad-hint) { display: none; }
+html[data-scheme="pad"] .pad-hint { display: block; }
+html[data-scheme="pad"] .stage { cursor: default; }
+.pad-hint.ok { opacity: 0; }
+.pad-only .toggles { margin-top: 4px; }
+html[data-scheme="pad"] .deck { height: 252px; }
+.pad-body { flex: 1; min-height: 0; display: flex; gap: 10px; }
+#padviz { flex: 0 0 42%; min-width: 0; height: 100%; display: block; }
+.pad-map { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 3px 8px; }
+.pad-map div { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; border-radius: 5px; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; position: relative; }
+.pad-map kbd { min-width: 54px; flex: none; }
+.pad-map span { overflow: hidden; text-overflow: ellipsis; }
+.pad-map div.down { background: rgba(var(--accent-rgb), .16); color: var(--text); }
+.pad-map div.down kbd { background: var(--accent); color: #04121b; border-color: var(--accent); }
+.pad-map div.latched::after { content: ""; position: absolute; right: 5px; top: 50%; margin-top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+#pad-status { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pad-status.ok { color: var(--ok); }
+#pad-status.bad { color: var(--bad); }
+.pad-legend { font-size: 11px; color: var(--dim); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#pad-raw { margin-top: 1px; font-family: var(--mono); font-size: 10px; color: var(--faint); white-space: pre; }
+.pad-legend b { color: var(--accent); font-weight: 600; }
+.help-pad h4, .modal-box h4 { margin: 6px 0 8px; font-size: 13px; color: #b9c8dc; }
+
 /* 小屏自适应 */
 @media (max-width: 1500px) {
   .layout { grid-template-columns: 240px minmax(0, 1fr) 300px; }
@@ -311,6 +340,8 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bord
   .layout { grid-template-columns: 1fr; height: auto; }
   .stage { min-height: 420px; }
   .deck { height: auto; grid-template-columns: 1fr 1fr; }
+  html[data-scheme="pad"] .deck { height: auto; }
+  html[data-scheme="pad"] .deck .card.padviz { grid-column: span 2; height: 240px; }
   .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; }
   .pills { order: 3; flex-basis: 100%; justify-content: flex-start; overflow-x: auto; }
 }

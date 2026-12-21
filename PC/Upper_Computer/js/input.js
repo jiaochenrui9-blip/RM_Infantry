@@ -157,6 +157,7 @@
     draw(accent) {
       const c = this.c, dpr = window.devicePixelRatio || 1;
       const w = c.clientWidth, h = c.clientHeight;
+      if (w < 40 || h < 40) return; // 隐藏 / 太小时不画 (半径会变负数; 手柄方案下这张卡片是隐藏的)
       if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
       const g = this.ctx;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);

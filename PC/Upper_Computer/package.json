@@ -8,7 +8,7 @@
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/protocol.test.js",
+    "test": "node tests/protocol.test.js && node tests/gamepad.test.js",
     "dist:win": "electron-builder --win portable nsis --x64"
   },
   "build": {

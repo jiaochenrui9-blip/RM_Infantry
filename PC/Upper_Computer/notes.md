@@ -72,3 +72,24 @@
   - 云台斜坡最快 100 °/s。
   - RM-Tuner 现在只有急停和心跳能用。
   - 详见 `Gimbal/Gimbal_test_JM/notes.md`。
+
+## 2026-12-21 加手柄方案（墨将 彩虹2 PRO）
+
+在 v1.1 上加了一个可选的操控方案，选「键鼠」时和原来一模一样（原来的辅助手柄映射也没动）。
+
+- 新文件 `js/gamepad.js`：只认 Gamepad API 的 `standard` 映射（XInput）；圆形死区 + expo 曲线；按键的按下 / 松开 / 长按（800 ms）事件；断开时补松开；震动。`tests/gamepad.test.js` 27 项，用假手柄对象测，`npm test` 跟在协议测试后面跑。
+- `app.js`：`cfg.scheme`（`kbm` / `pad`，`?scheme=pad` 也行），新配置键 `padYaw` `padPitch` `padDz` `padExpo` `padInvY` `rumble`。手柄方案的输入并进原来的 `controlTick`，`want` / `control`、pitch 软限位、急停这些都照旧走。
+- 键位：RB（M2）开火、LB（M1）瞄准（云台速率 ×0.5，C 板没有自瞄位）、L3 / R3（M3 / M4）加速 / 减速、A 摩擦轮、Y 小陀螺、X 无力（原来是循环切模式，← → 和 Y 已经覆盖了，改成无力）、B 回中、十字 ↑↓ 档位 ←→ 跟随 / 不跟随、View 急停（急停中长按解除）、Menu 使能（长按无力）。LT / RT 底盘左转 / 右转：发控制帧的 wz（`padWz`，默认 3000 mrad/s），云台不动；现在的 C 板不用 wz、0x110 也没有 wz 字段，要固件改了才转。
+- 安全：手柄断开或变成非 standard 映射时切无力；`document.hidden` 时手柄输入当作零；急停和 Menu 的长按要看按下那一刻的状态，按下触发急停后继续按住不会解除。
+- `input.js` 只改了一处：VirtualStick 在画布被隐藏（宽 0）时不画，原来会抛异常把整个面板刷新打断（手柄方案下虚拟摇杆卡片是隐藏的）。
+- 资源的 `?v=` 改成 `1.1.0-pad4`，免得浏览器用缓存里的旧 `app.js`；`package.json` 版本没改，`dist/` 里的 exe 还是没有手柄方案的，要重新打包。
+- 在内置浏览器里用假手柄 + 模拟车走过一遍：使能、摩擦轮、平移、RB 开火、LB 减速、pitch 贴 +5.8°、LT / RT 发 wz 不动云台、急停进入 / 长按解除 / 再使能、Menu 长按无力、拔手柄切无力。没接真手柄、没上车。
+- `node tests/protocol.test.js` 的 [4] 在这个目录跑不过：它按 `../../../Shared/Link` 找 C 板的 `pc_link.c`，这个文件夹不在 RM_Infantry 里面（改之前就是这样）。
+
+### 12-21 上车试过以后改的
+
+- 松开右摇杆云台还接着转、底盘跟着转，响应发肉：手柄 yaw 默认 240 °/s，固件云台斜坡最快 100 °/s（`GIMBAL_RAMP_DEG_PER_MS 0.1`），目标越攒越远，松手后还要追。改成：`padYaw` 默认 100、滑条上限 100（`padPitch` 默认 60、上限 100）；手柄方案下目标最多领先车回的实际角 yaw 12°、pitch 6°（`PAD_YAW_LEAD` / `PAD_PITCH_LEAD`）。模拟车上满推 1 s 松手：原来还转一百多度，现在约 7.5°；反向约 80 ms 开始动；满推 1 s 照样转约 95°。
+- LT / RT 改成底盘 wz（原来转的是云台），见上面键位。
+- 手柄卡片加了一行原始读数（摇杆、扳机、wz），排查漂移用。
+- 资源 `?v=` 改成 `1.1.0-pad4`。网页版换了文件以后浏览器可能还拿缓存的 `index.html`，按 Ctrl+F5 刷新。
+

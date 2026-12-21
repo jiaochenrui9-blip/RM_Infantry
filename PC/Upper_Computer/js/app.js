@@ -5,6 +5,7 @@
   'use strict';
   const L = window.RMLink;
   const { SerialTransport, SimTransport } = window.Transports;
+  const Pad = window.RMPad;
   const $ = (id) => document.getElementById(id);
   const DEG = Math.PI / 180;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -14,17 +15,26 @@
 
   /* ===================== 配置 ===================== */
   // 最大速度对应档位 100%: 底盘板轮速上限 15 rad/s, 直走约 1.6 m/s 就封顶 (超了 4 个轮子等比例缩小, 方向不变)
-  const DEFAULT_CFG = { maxV: 1600, acc: 3000, sens: 0.08, rate: 50, level: 60, team: 'blue', transport: 'sim', baud: 921600, kb: true, pad: true };
+  const DEFAULT_CFG = { maxV: 1600, acc: 3000, sens: 0.08, rate: 50, level: 60, team: 'blue', transport: 'sim', baud: 921600, kb: true, pad: true,
+    // 操控方案: kbm = 键鼠 (手柄只做辅助, 和原来一样), pad = 手柄方案 (墨将 彩虹2 PRO 全功能映射, 见 js/gamepad.js)
+    scheme: 'kbm', padYaw: 100, padPitch: 60, padWz: 3000, padDz: Pad.PROFILE.deadzone, padExpo: Pad.PROFILE.expo, padInvY: false, rumble: true };
   let cfg = Object.assign({}, DEFAULT_CFG);
   try {
     const saved = JSON.parse(localStorage.getItem('rmlink.cfg') || '{}');
     for (const k in saved) if (k in DEFAULT_CFG) cfg[k] = saved[k];
   } catch (e) { /* ignore */ }
+  // index.html?scheme=pad 直接打开手柄版
+  try { const q = new URLSearchParams(location.search).get('scheme'); if (q === 'pad' || q === 'kbm') cfg.scheme = q; } catch (e) { /* ignore */ }
   const saveCfg = () => { try { localStorage.setItem('rmlink.cfg', JSON.stringify(cfg)); } catch (e) { /* ignore */ } };
 
   // 云台 pitch 软限位 (编码器角, 抬头为正), 和 Gimbal_test_JM 的 gimbal_config.h 里 GIMBAL_PITCH_MIN_DEG / MAX_DEG 一样。
   // 目标超出去固件也是贴着限位走, 这里先限住, 免得推过头以后往回拉要先退掉多出来的那段
   const PITCH_MIN = -10.8, PITCH_MAX = 5.8;
+
+  // 手柄方案: 云台目标最多领先车回的实际角这么多度。固件的云台斜坡最快 100 °/s (gimbal_config.h GIMBAL_RAMP_DEG_PER_MS 0.1),
+  // 摇杆给得比它快, 目标就越攒越远, 松手以后云台 (跟随模式下连底盘) 还要转很久去追。
+  // 领先量要盖住斜坡起步 (100 °/s、1000 °/s² 约 5°) 和状态帧的延迟 (20 Hz + 链路, 100 °/s 时约 6°), 不然会把最高转速压下来
+  const PAD_YAW_LEAD = 12, PAD_PITCH_LEAD = 6;
 
   const MODES = [
     { id: L.MODE.RELAX, name: '无力', en: 'RELAX', ico: '⏻', key: 'V', num: '1', cls: 'relax' },
@@ -41,7 +51,7 @@
     estopSync: false,       // 这次连接里按过急停 / 解除: 车回的急停位和这边对不上就补发急停帧
     estopSeqs: new Set(),   // 当前急停状态下发出去的急停帧的 seq, 用来认应答
     estopAcked: false,
-    vx: 0, vy: 0, yawT: 0, pitchT: 0,
+    vx: 0, vy: 0, wz: 0, yawT: 0, pitchT: 0,
     fire: false, flags: 0, src: '键鼠',
     mismatchT: 0,           // 选的模式和车回的对不上是从什么时候开始的
     // 反馈
@@ -248,6 +258,68 @@
     padPrev = Object.assign({}, p);
   }
 
+  /* ---------- 手柄方案 (墨将 彩虹2 PRO, XInput) ----------
+   * RB (背键 M2) 开火, LB (背键 M1) 瞄准微调 (云台速率减半; C 板没有自瞄), L3 / R3 (背键 M3 / M4) 加速 / 减速,
+   * A 摩擦轮, Y 小陀螺, X 无力, B 云台回中, 十字 ↑↓ 档位、← 跟随、→ 不跟随,
+   * View 急停 (急停中长按解除), Menu 使能 (无力 → 上次的模式; 长按切无力),
+   * LT / RT 底盘左转 / 右转: 发控制帧的 wz (模拟量, 扳得越深越快, 逆时针为正), 云台不动。
+   * 现在的 C 板 robot_cmd.c 第 5 步不用 wz、板间帧 0x110 也没有 wz, 要固件跟着改才转得起来。 */
+  const padCtl = new Pad.PadController({ deadzone: cfg.padDz, expo: cfg.padExpo });
+  const padCtx = {}; // 按下那一刻的状态, 给长按用 (防止"按下触发 → 继续按住又被长按撤销")
+  const buzz = (ms, strong, weak) => { if (cfg.rumble) padCtl.rumble(ms, strong, weak); };
+
+  function padPress(b) {
+    switch (b) {
+      case 'a': toggleFriction(); buzz(st.friction ? 160 : 60, 0.35, 0.6); break;
+      case 'b': recenter(); buzz(60, 0.2); break;
+      case 'x': setMode(L.MODE.RELAX); buzz(200, 0.5); break;
+      case 'y': toggleSpin(); buzz(90, 0.4); break;
+      case 'up': setLevel(cfg.level + 10); break;
+      case 'down': setLevel(cfg.level - 10); break;
+      case 'left': setMode(L.MODE.FOLLOW); buzz(60, 0.25); break;
+      case 'right': setMode(L.MODE.INDEPENDENT); buzz(60, 0.25); break;
+      case 'back':
+        padCtx.backWasEstop = st.estop;
+        if (!st.estop) { setEstop(true); buzz(450, 1, 1); } else toast('急停中: 长按 View 约 1 秒解除');
+        break;
+      case 'start':
+        padCtx.startWasActive = st.mode !== L.MODE.RELAX;
+        if (st.estop) toast('急停中: 先长按 View 解除');
+        else if (st.mode === L.MODE.RELAX) { setMode(st.lastActiveMode); buzz(120, 0.5); }
+        break;
+      default: break;
+    }
+  }
+  function padHold(b) {
+    if (b === 'back' && padCtx.backWasEstop && st.estop) { setEstop(false); buzz(150, 0.4); toast('急停已解除, 按 Menu 使能'); }
+    if (b === 'start' && padCtx.startWasActive && st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX); buzz(250, 0.6); }
+  }
+  function onPadEvent(e) {
+    switch (e.type) {
+      case 'connect': logEvent('手柄已接入: ' + e.id, 'ev-ok'); buzz(120, 0.3); break;
+      case 'disconnect':
+        logEvent('手柄断开', 'ev-bad');
+        if (st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX, true); logEvent('手柄断开 → 自动切到无力', 'ev-bad'); }
+        toast('手柄断开, 已切到无力模式');
+        break;
+      case 'unsupported':
+        logEvent(`手柄 "${e.id}" 不是标准映射 (mapping="${e.mapping}"), 未启用。彩虹2 PRO 请切到 XInput 模式`, 'ev-warn');
+        toast('手柄不是 XInput 标准映射, 请把彩虹2 PRO 切到 XInput 模式');
+        break;
+      case 'press': padPress(e.btn); break;
+      case 'hold': padHold(e.btn); break;
+      default: break;
+    }
+  }
+  function padSchemeTick(now) {
+    // 页面不可见时浏览器不再刷新手柄数据, 旧快照不能当作输入 (否则车会按最后的摇杆值一直走)
+    if (document.hidden) return null;
+    const gp = Pad.pickPad(navigator.getGamepads ? navigator.getGamepads() : []);
+    const r = padCtl.update(gp, now);
+    r.events.forEach(onPadEvent);
+    return r.state;
+  }
+
   /* ===================== 控制循环 ===================== */
   let lastTick = performance.now();
   let lastHb = 0;
@@ -258,7 +330,9 @@
     lastTick = now;
     const keys = cfg.kb ? input.keys : new Set();
     const mouse = input.consumeMouse();
-    const pad = cfg.pad ? input.pollGamepad(0.12) : null;
+    const padScheme = cfg.scheme === 'pad';
+    const pp = padScheme ? padSchemeTick(now) : null;                   // 手柄方案
+    const pad = !padScheme && cfg.pad ? input.pollGamepad(0.12) : null; // 键鼠方案下的辅助手柄 (原来的)
     padEdges(pad);
 
     // ---- 平移输入 ----
@@ -268,8 +342,9 @@
     let src = '键鼠';
     if (joyState.active) { fx = -joyState.y; fy = -joyState.x; src = '虚拟摇杆'; }
     else if (pad && (Math.abs(pad.lx) + Math.abs(pad.ly) > 0)) { fx = -pad.ly; fy = -pad.lx; src = '手柄'; }
+    else if (pp && (pp.lx || pp.ly)) { fx = -pp.ly; fy = -pp.lx; src = '手柄'; }
 
-    const boost = (keys.has('SHIFT') ? 1.5 : 1) * (keys.has('CTRL') ? 0.3 : 1);
+    const boost = (keys.has('SHIFT') || (pp && pp.btn.l3) ? 1.5 : 1) * (keys.has('CTRL') || (pp && pp.btn.r3) ? 0.3 : 1);
     const scale = (cfg.level / 100) * boost;
     const tvx = clamp(fx * cfg.maxV * scale, -cfg.maxV, cfg.maxV);
     const tvy = clamp(fy * cfg.maxV * scale, -cfg.maxV, cfg.maxV);
@@ -295,6 +370,18 @@
       st.yawT -= mouse.dx * cfg.sens;
       st.pitchT -= mouse.dy * cfg.sens * 0.7;
       if (pad) { st.yawT -= pad.rx * 240 * dt; st.pitchT -= pad.ry * 120 * dt; if (Math.abs(pad.rx) + Math.abs(pad.ry) > 0 && src === '键鼠') src = '手柄'; }
+      if (pp) {
+        const fine = pp.btn.lb ? 0.5 : 1; // 按住 LB (M1) 瞄准: 云台速率减半, 便于微调
+        st.yawT -= pp.rx * cfg.padYaw * fine * dt;
+        st.pitchT -= (cfg.padInvY ? -1 : 1) * pp.ry * cfg.padPitch * fine * dt;
+        if ((pp.rx || pp.ry) && src === '键鼠') src = '手柄';
+      }
+      // 手柄方案: 目标不许比车回的实际角领先太多 (见 PAD_YAW_LEAD), 松手就停
+      if (padScheme && online) {
+        const ay = st.car.gimbal_yaw / 100, ap = st.car.gimbal_pitch / 100;
+        st.yawT = ay + clamp(wrap180(st.yawT - ay), -PAD_YAW_LEAD, PAD_YAW_LEAD);
+        st.pitchT = clamp(st.pitchT, ap - PAD_PITCH_LEAD, ap + PAD_PITCH_LEAD);
+      }
       st.pitchT = clamp(st.pitchT, PITCH_MIN, PITCH_MAX);
     } else if (online) {
       st.yawT += wrap180(st.car.gimbal_yaw / 100 - st.yawT);
@@ -304,11 +391,18 @@
 
     // ---- 发射 ----
     // C 板: 摩擦轮位开着就转 (转速在 robot_cmd_config.h), 再加开火位就拨弹, 按住一直拨; shoot 字段不看
-    const fireBtn = (input.mouse.l && input.locked) || (pad && pad.rt > 0.5);
+    const fireBtn = (input.mouse.l && input.locked) || (pad && pad.rt > 0.5) || (pp && pp.btn.rb); // 手柄方案: RB (M2) 按住开火
     st.fire = false;
     if (fireBtn && control) {
       if (st.friction) st.fire = true;
-      else if (now - fireHint > 2000) { fireHint = now; toast('请先开启摩擦轮 (R)'); }
+      else if (now - fireHint > 2000) { fireHint = now; toast(padScheme ? '请先开启摩擦轮 (A)' : '请先开启摩擦轮 (R)'); }
+    }
+    // ---- 底盘旋转 (手柄方案 LT 左转 / RT 右转) ----
+    st.wz = 0;
+    if (pp && control) {
+      const on = Pad.PROFILE.triggerOn, trig = (v) => (v > on ? (v - on) / (1 - on) : 0);
+      st.wz = Math.round((trig(pp.lt) - trig(pp.rt)) * cfg.padWz); // mrad/s, 逆时针 (左转) 为正
+      if (st.wz && src === '键鼠') src = '手柄';
     }
     st.flags = (want ? L.FLAG.ENABLE : 0) | (st.friction ? L.FLAG.FRICTION : 0) | (st.fire ? L.FLAG.FIRE : 0) | (st.estop ? L.FLAG.ESTOP : 0);
     st.src = src;
@@ -322,7 +416,7 @@
         if (seq !== null) st.estopSeqs.add(seq);
       }
       tx(L.CMD.CHASSIS_CMD, {
-        mode: st.mode, flags: st.flags, vx: st.vx, vy: st.vy, wz: 0,
+        mode: st.mode, flags: st.flags, vx: st.vx, vy: st.vy, wz: st.wz,
         yaw: wrap180(st.yawT) * 100, pitch: st.pitchT * 100, speed_level: cfg.level, shoot: st.fire ? 2 : 0,
       });
       if (now - lastHb >= 200) { lastHb = now; tx(L.CMD.HEARTBEAT, { timestamp: now >>> 0, src: 0, state: st.estop ? 2 : 0 }); }
@@ -384,6 +478,8 @@
     const P = [
       ['maxv', 'maxV', (v) => v + ' mm/s'], ['acc', 'acc', (v) => (v / 1000).toFixed(2) + ' m/s²'],
       ['sens', 'sens', (v) => (+v).toFixed(2) + ' °/px'], ['rate', 'rate', (v) => v + ' Hz'],
+      ['pyaw', 'padYaw', (v) => v + ' °/s'], ['ppitch', 'padPitch', (v) => v + ' °/s'], ['pwz', 'padWz', (v) => (v / 1000).toFixed(2) + ' rad/s'],
+      ['pdz', 'padDz', (v) => (v * 100).toFixed(0) + ' %'], ['pexpo', 'padExpo', (v) => (+v).toFixed(2)],
     ];
     P.forEach(([id, key, fmt]) => {
       const inp = $('p-' + id);
@@ -394,19 +490,31 @@
         $('pv-' + id).textContent = fmt(v);
         inp.style.setProperty('--p', ((v - inp.min) / (inp.max - inp.min)) * 100 + '%');
       };
-      inp.addEventListener('input', () => { upd(); saveCfg(); if (key === 'rate') restartControl(); });
+      inp.addEventListener('input', () => {
+        upd(); saveCfg();
+        if (key === 'rate') restartControl();
+        if (key === 'padDz' || key === 'padExpo') padCtl.setOptions({ deadzone: cfg.padDz, expo: cfg.padExpo });
+      });
       upd();
     });
   }
 
   function bindToggles() {
-    const T = [['tgl-kb', 'kb'], ['tgl-pad', 'pad']];
+    const T = [['tgl-kb', 'kb'], ['tgl-pad', 'pad'], ['tgl-padinv', 'padInvY'], ['tgl-rumble', 'rumble']];
     T.forEach(([id, key]) => {
       const el = $(id);
       el.classList.toggle('on', !!cfg[key]);
       el.onclick = () => { cfg[key] = !cfg[key]; el.classList.toggle('on', cfg[key]); saveCfg(); };
     });
     $('tgl-fric').onclick = toggleFriction;
+  }
+
+  function setScheme(s) {
+    cfg.scheme = s === 'pad' ? 'pad' : 'kbm';
+    saveCfg();
+    document.documentElement.dataset.scheme = cfg.scheme;
+    $('sel-scheme').value = cfg.scheme;
+    if (cfg.scheme === 'pad') input.exitLock();
   }
 
   function toggleHelp() { $('help').classList.toggle('hidden'); }
@@ -582,8 +690,8 @@
     g.fillStyle = C.accent; g.beginPath(); g.moveTo(lx - 22, lcy); g.lineTo(lx - 30, lcy - 5); g.lineTo(lx - 30, lcy + 5); g.closePath(); g.fill();
     g.font = '600 11px ' + mono; g.textAlign = 'center'; g.fillStyle = '#fff'; g.fillText('P ' + pitch.toFixed(1) + '°', lx + 6, lcy + lh / 2 + 16);
 
-    // ---- 准星 (鼠标锁定时) ----
-    if (input.locked) {
+    // ---- 准星 (鼠标锁定 / 手柄方案已接手柄) ----
+    if (input.locked || (cfg.scheme === 'pad' && padCtl.state)) {
       const sp = 8 + Math.min(22, (Math.abs(st.vx) + Math.abs(st.vy)) / 220);
       g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.shadowColor = `rgba(${C.rgb},1)`; g.shadowBlur = 6;
       const cx = W / 2, cy = H / 2;
@@ -609,6 +717,92 @@
     // ---- 左上 ----
     g.textAlign = 'left'; g.font = '11px ' + mono; g.fillStyle = 'rgba(200,220,245,.55)';
     g.fillText(`${fps.toFixed(0)} FPS  ·  ${cfg.rate} Hz TX`, 14, 24);
+  }
+
+  /* ===================== 渲染: 手柄示意 (彩虹2 PRO, Xbox 布局: 左摇杆在上, 右摇杆在下) ===================== */
+  // 右侧映射表: [按键 (可多个), 键名, 功能]; 按下时整行高亮
+  const PAD_MAP = [
+    [['lx'], 'LS', '平移'], [['rx'], 'RS', '云台'],
+    [['rb'], 'RB / M2', '开火 (按住一直拨)'], [['lb'], 'LB / M1', '瞄准 · 云台减速'],
+    [['lt', 'rt'], 'LT / RT', '底盘左转 / 右转'], [['l3', 'r3'], 'L3 / R3', '加速 / 减速'],
+    [['a'], 'A', '摩擦轮'], [['y'], 'Y', '小陀螺'],
+    [['x'], 'X', '无力'], [['b'], 'B', '云台回中'],
+    [['up', 'down'], '↑ / ↓', '速度档位'], [['left', 'right'], '← / →', '跟随 / 不跟随'],
+    [['back'], 'View', '急停 (长按解除)'], [['start'], 'Menu', '使能 (长按无力)'],
+  ];
+  function buildPadMap() {
+    $('pad-map').innerHTML = PAD_MAP.map(([, k, t], i) => `<div data-i="${i}"><kbd>${k}</kbd><span>${t}</span></div>`).join('');
+  }
+  let padMapEls = null;
+  function drawPadViz() {
+    const p = padCtl.state;
+    const B = p ? p.btn : {};
+    if (!padMapEls) padMapEls = Array.from($('pad-map').children);
+    PAD_MAP.forEach(([bs], i) => {
+      const d = !!p && bs.some((n) => (n === 'lx' ? (p.lx || p.ly) : n === 'rx' ? (p.rx || p.ry) : B[n]));
+      padMapEls[i].classList.toggle('down', d);
+    });
+    padMapEls[12].classList.toggle('latched', st.estop);
+    padMapEls[6].classList.toggle('latched', st.friction);
+    padMapEls[7].classList.toggle('latched', st.mode === L.MODE.SPIN);
+
+    const c = $('padviz');
+    if (!c || c.clientWidth < 40 || c.clientHeight < 40) return;
+    const { g, w, h } = prepCanvas(c);
+    const C = getColors(), mono = css('--mono');
+    // 虚拟坐标 300 x 190, 等比缩放居中
+    const k = Math.min(w / 300, h / 190);
+    g.save(); g.translate((w - 300 * k) / 2, (h - 190 * k) / 2); g.scale(k, k);
+    const txt = (t, x, y, col, size) => { g.font = `700 ${size || 9}px ${mono}`; g.fillStyle = col; g.textAlign = 'center'; g.fillText(t, x, y); };
+    const btn = (x, y, r, down, t) => {
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+      g.fillStyle = down ? C.accent : '#141f31';
+      if (down) { g.shadowColor = C.accent; g.shadowBlur = 10; }
+      g.fill(); g.shadowBlur = 0;
+      g.strokeStyle = down ? C.accent : 'rgba(140,170,210,.5)'; g.lineWidth = 1.2; g.stroke();
+      if (t) txt(t, x, y + 3.5, down ? '#04121b' : '#a9b8cc');
+    };
+    const bar = (x, y, ww, hh, v, down, t) => {
+      g.fillStyle = '#141f31'; roundRect(g, x, y, ww, hh, hh / 2); g.fill();
+      if (v > 0) { g.fillStyle = down ? C.accent : 'rgba(140,170,210,.5)'; roundRect(g, x, y, Math.max(hh, ww * v), hh, hh / 2); g.fill(); }
+      g.strokeStyle = 'rgba(140,170,210,.45)'; g.lineWidth = 1; roundRect(g, x, y, ww, hh, hh / 2); g.stroke();
+      txt(t, x + ww / 2, y + hh - 3, v > 0.5 ? '#04121b' : '#a9b8cc', 8);
+    };
+    // 扳机 (底盘左转 / 右转, 模拟量) + 肩键
+    bar(40, 4, 70, 13, p ? p.lt : 0, B.lt, 'LT'); bar(190, 4, 70, 13, p ? p.rt : 0, B.rt, 'RT');
+    bar(40, 21, 70, 12, B.lb ? 1 : 0, B.lb, 'LB'); bar(190, 21, 70, 12, B.rb ? 1 : 0, B.rb, 'RB');
+    // 机身
+    g.fillStyle = '#0e1624'; g.strokeStyle = 'rgba(140,170,210,.4)'; g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(70, 40); g.lineTo(230, 40);
+    g.bezierCurveTo(268, 40, 290, 110, 292, 172); g.quadraticCurveTo(262, 190, 236, 150);
+    g.lineTo(64, 150); g.quadraticCurveTo(38, 190, 8, 172);
+    g.bezierCurveTo(10, 110, 32, 40, 70, 40); g.closePath(); g.fill(); g.stroke();
+    // 摇杆: 左上 / 右下
+    const stickViz = (x, y, sx, sy, down, t) => {
+      g.beginPath(); g.arc(x, y, 20, 0, Math.PI * 2); g.fillStyle = '#0a111c'; g.fill();
+      g.strokeStyle = down ? C.accent : 'rgba(140,170,210,.5)'; g.lineWidth = down ? 2.2 : 1.2; g.stroke();
+      const moving = sx || sy;
+      g.beginPath(); g.arc(x + sx * 11, y + sy * 11, 9, 0, Math.PI * 2);
+      g.fillStyle = moving ? C.accent : '#5c6b85'; if (moving) { g.shadowColor = C.accent; g.shadowBlur = 10; } g.fill(); g.shadowBlur = 0;
+      txt(t, x, y + 33, 'rgba(200,220,245,.55)', 8);
+    };
+    stickViz(75, 72, p ? p.lx : 0, p ? p.ly : 0, B.l3, 'LS');
+    stickViz(195, 116, p ? p.rx : 0, p ? p.ry : 0, B.r3, 'RS');
+    // 十字键
+    const dx = 108, dy = 116, a = 9;
+    [['up', 0, -1], ['down', 0, 1], ['left', -1, 0], ['right', 1, 0]].forEach(([n, ix, iy]) => {
+      const x0 = dx + ix * a - a / 2, y0 = dy + iy * a - a / 2;
+      g.fillStyle = B[n] ? C.accent : '#141f31'; g.fillRect(x0, y0, a, a);
+      g.strokeStyle = 'rgba(140,170,210,.5)'; g.lineWidth = 1; g.strokeRect(x0, y0, a, a);
+    });
+    // ABXY
+    const bx = 228, by = 72;
+    btn(bx, by - 16, 8, B.y, 'Y'); btn(bx - 16, by, 8, B.x, 'X'); btn(bx + 16, by, 8, B.b, 'B'); btn(bx, by + 16, 8, B.a, 'A');
+    // View / HOME / Menu
+    btn(128, 64, 5.5, B.back); btn(172, 64, 5.5, B.start); btn(150, 52, 7, B.home);
+    txt('View', 128, 80, st.estop ? C.bad : 'rgba(200,220,245,.55)', 7); txt('Menu', 172, 80, 'rgba(200,220,245,.55)', 7);
+    g.restore();
   }
 
   /* ===================== 渲染: 仪表 / 曲线 ===================== */
@@ -664,12 +858,12 @@
     $('o-yaw').textContent = wrap180(st.yawT).toFixed(1);
     $('o-pitch').textContent = st.pitchT.toFixed(1);
     $('o-flags').textContent = st.flags.toString(16).padStart(2, '0').toUpperCase();
-    renderKeys();
+    if (cfg.scheme === 'pad') drawPadViz(); else renderKeys();
     $('m-l').classList.toggle('down', input.mouse.l && input.locked);
     $('m-r').classList.toggle('down', input.mouse.r && input.locked);
     $('m-wheel').className = 'wheel' + (now - mouseViz.wheelT < 150 ? (mouseViz.wheel < 0 ? ' up' : ' dn') : '');
     $('m-dot').style.transform = `translate(${clamp(mouseViz.dx, -40, 40)}px, ${clamp(mouseViz.dy, -26, 26)}px)`;
-    stick.draw(C.accent);
+    if (cfg.scheme !== 'pad') stick.draw(C.accent); // 手柄方案下虚拟摇杆卡片隐藏
 
     const online = carOnline(now);
     const car = st.car;
@@ -677,7 +871,16 @@
 
     if (now - lastPanel < 100) return;
     lastPanel = now;
-    $('o-src').textContent = '输入源: ' + st.src + (input.pad ? '  ·  🎮 ' + input.pad.id.slice(0, 22) : '');
+    const padId = cfg.scheme === 'pad' ? (padCtl.state && padCtl.state.id) : (input.pad && input.pad.id);
+    $('o-src').textContent = '输入源: ' + st.src + (padId ? '  ·  🎮 ' + padId.slice(0, 22) : '');
+    if (cfg.scheme === 'pad') {
+      $('pad-hint').classList.toggle('ok', !!padCtl.state);
+      $('pad-status').textContent = padCtl.state ? padCtl.state.id : padCtl.badId ? '不是 XInput 标准映射: ' + padCtl.badId : '未检测到手柄';
+      $('pad-status').className = padCtl.state ? 'ok' : padCtl.badId ? 'bad' : '';
+      // 原始读数: 松手时摇杆、扳机应该回到 0 附近, 排查漂移用
+      const p = padCtl.state, f = (v) => (v >= 0 ? ' ' : '') + (+v || 0).toFixed(2);
+      $('pad-raw').textContent = p ? `原始 LS ${f(p.rawAxes[0])} ${f(p.rawAxes[1])} · RS ${f(p.rawAxes[2])} ${f(p.rawAxes[3])} · LT ${f(p.lt)} · RT ${f(p.rt)} · wz ${st.wz}` : '';
+    }
     $('v-seq').textContent = 'seq ' + enc.seq;
 
     // 链路
@@ -774,11 +977,14 @@
   function init() {
     buildModes();
     buildKeys();
+    buildPadMap();
     $('level-bar').innerHTML = '<i></i>'.repeat(10);
     setLevel(cfg.level);
     bindParams();
     bindToggles();
     setTeam(cfg.team);
+    setScheme(cfg.scheme);
+    $('sel-scheme').onchange = (e) => setScheme(e.target.value);
     $('sel-transport').value = cfg.transport;
     $('sel-baud').value = String(cfg.baud);
     $('sel-transport').onchange = (e) => { cfg.transport = e.target.value; saveCfg(); };
@@ -807,12 +1013,12 @@
     }
     window.addEventListener('gamepadconnected', (e) => logEvent('手柄已连接: ' + e.gamepad.id, 'ev-ok'));
     window.addEventListener('gamepaddisconnected', () => logEvent('手柄已断开', 'ev-warn'));
-    logEvent('RM-Link 上位机启动, 按 ` 查看键位');
+    logEvent('RM-Link 上位机启动, 按 ` 查看键位' + (cfg.scheme === 'pad' ? ' (手柄方案: 墨将 彩虹2 PRO)' : ''));
     restartControl();
     requestAnimationFrame(frame);
   }
 
   // 调试/自动化测试入口
-  window.RMApp = { st, cfg, input, parser, get transport() { return transport; }, connect, setMode, setEstop, toggleFriction, frameLog };
+  window.RMApp = { st, cfg, input, parser, padCtl, setScheme, get transport() { return transport; }, connect, setMode, setEstop, toggleFriction, frameLog };
   init();
 })();

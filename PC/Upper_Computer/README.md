@@ -40,11 +40,35 @@ npm run dist:win
 | 1–4 | 无力 / 跟随 / 小陀螺 / 不跟随 | B | 云台回中 (yaw 转到底盘正前、pitch 回 0) |
 | Space | 急停 (再按解除，解除后是无力) | Esc | 释放鼠标 |
 
-手柄：左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停。
+手柄（键鼠方案下的辅助手柄）：左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停。
 
 - 车回"已使能"之前，速度给 0、云台目标跟着车回的实际角走，车一进闭环不跳。车没进选的模式时画面上会出横幅写原因（IMU 没好、急停锁着、云台锁住要先按 V、电机离线）。
 - pitch 目标限在 −10.8° ~ +5.8°（`app.js` 的 `PITCH_MIN` / `PITCH_MAX`），是 Gimbal_test_JM `gimbal_config.h` 里的软限位（编码器角）；接别的云台工程要跟着改。
 - 比赛操作建议点右上 ⛶ 全屏——启用键盘锁定后 `Ctrl+W` 不会关掉页面。
+
+## 手柄方案 (墨将 彩虹2 PRO)
+
+顶栏「操控方案」选 **手柄 · 彩虹2 PRO**（会记住；也可以直接打开 `index.html?scheme=pad`）。选「键鼠」就和原来完全一样。
+
+1. 手柄切到 **XInput 模式**（Windows 里显示为 Xbox 360 控制器），有线或 2.4G 接收器都行。浏览器要先按一下手柄上任意键才能识别到。D-Input 模式按键序号不固定，上位机会提示并且不启用。
+2. 背键 M1–M4 在 XInput 下浏览器读不到，出厂默认是 M1 = A、M2 = B，要先在手柄上重新映射：按住 **FN** 再按背键，指示灯绿色呼吸后按要映射到的键，绿灯闪两下就成功了（也可以用 BIGBIG WON 助手）。映射关系：**M2 → RB（开火）**、**M1 → LB（瞄准）**、M3 → L3（加速）、M4 → R3（减速）。RB 和 M2 不要开 Turbo。
+3. 按 **Menu** 使能，**View** 急停。
+
+| 按键 | 功能 | 按键 | 功能 |
+|---|---|---|---|
+| 左摇杆 LS | 平移 (云台系) | 右摇杆 RS | 云台 yaw / pitch (速率控制) |
+| RB / M2 | 开火 (要先开摩擦轮，按住一直拨) | LB / M1 | 瞄准：按住云台速率减半，便于微调 |
+| LT / RT | 底盘左转 / 右转 (发 wz，扳得越深越快；要固件支持) | L3 / R3 (M3 / M4) | 加速 ×1.5 / 减速 ×0.3 (按住) |
+| A | 摩擦轮 | Y | 小陀螺 |
+| X | 无力 (云台锁住后先按它) | B | 云台回中 |
+| 十字 ↑ / ↓ | 速度档位 ±10% | 十字 ← / → | 跟随 / 不跟随 |
+| View | 急停；急停中**长按约 1 秒**解除 (解除后是无力) | Menu | 使能 (无力 → 上次的模式)；长按切无力 |
+
+- C 板没有自瞄（v1.1 删了 flags bit3），LB 只是让云台转慢一点。
+- LT / RT 在控制帧里发底盘角速度 wz（mrad/s，逆时针为正，扳满 = 「底盘转速」），云台不动。**现在的固件还转不起来**：C 板 `robot_cmd.c` 第 5 步不用 wz，板间帧 0x110（`chassis_link.h`）也没有 wz 这个字段，要 C 板和底盘板一起改。
+- 云台速率最高 100 °/s，和固件的云台斜坡上限一样（`gimbal_config.h` 的 `GIMBAL_RAMP_DEG_PER_MS 0.1`）；目标最多领先车回的实际角 12°（pitch 6°），松手就停、反向不拖。原来默认 240 °/s，目标会跑到云台前面很远，松手以后云台和跟着它的底盘还要转一阵。
+- 手柄断开、或者在 XInput 和 D-Input 之间切换时，自动切到无力；窗口切到后台时手柄输入当作零。触发急停时的那次按住不会接着变成解除。键盘 Space 急停照样有效。
+- 左栏「手柄参数」可以调云台速率、底盘转速、摇杆死区、摇杆曲线、pitch 反向，开关震动反馈。手柄卡片最下面一行是摇杆、扳机的原始读数，松手时应该都在 0 附近，排查漂移用。
 
 ## 目录
 
@@ -52,13 +76,15 @@ npm run dist:win
 index.html, css/, js/
   protocol.js     协议 (编码/解析/CRC), 浏览器与 Node 通用
   transport.js    Web Serial 串口 + 模拟车
-  input.js        键鼠 / 摇杆 / 手柄
+  input.js        键鼠 / 摇杆 / 手柄 (键鼠方案下的辅助手柄)
+  gamepad.js      手柄方案: 彩虹2 PRO (XInput) 归一化 + 按键事件
   app.js          控制解算 / 收发调度 / 渲染
 docs/PROTOCOL.md  协议文档
 electron/         桌面版外壳
 firmware/         旧的 Arduino 版两块 ESP32 固件 (v1.0 协议), 已被 Wireless/ESP-NOW 取代, 不再用
 tests/
   protocol.test.js            node tests/protocol.test.js
+  gamepad.test.js             node tests/gamepad.test.js (手柄层, 假手柄对象)
   c_vectors.c                 链接 C 板的 Shared/Link/pc_link.c, 和 JS 比逐字节打包、解析
   compile_firmware.sh         旧 firmware/ 的语法检查
 ```

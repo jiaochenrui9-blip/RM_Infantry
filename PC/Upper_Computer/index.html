@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RM-Link 上位机</title>
-  <link rel="stylesheet" href="css/style.css?v=1.1.0" />
+  <link rel="stylesheet" href="css/style.css?v=1.1.0-pad4" />
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +29,10 @@
     </div>
 
     <div class="conn">
+      <select id="sel-scheme" title="操控方案">
+        <option value="kbm">键鼠</option>
+        <option value="pad">手柄 · 彩虹2 PRO</option>
+      </select>
       <select id="sel-transport" title="传输方式">
         <option value="sim">模拟车 (无硬件)</option>
         <option value="serial">串口 → ESP32 发射端</option>
@@ -67,6 +71,18 @@
         </div>
       </section>
 
+      <section class="card params pad-only">
+        <h3>手柄参数 <small>彩虹2 PRO</small></h3>
+        <label>云台 yaw 速率 <b id="pv-pyaw"></b><input type="range" id="p-pyaw" min="20" max="100" step="5" /></label>
+        <label>云台 pitch 速率 <b id="pv-ppitch"></b><input type="range" id="p-ppitch" min="10" max="100" step="5" /></label>
+        <label>底盘转速 (LT / RT) <b id="pv-pwz"></b><input type="range" id="p-pwz" min="500" max="8000" step="250" /></label>
+        <label>摇杆死区 <b id="pv-pdz"></b><input type="range" id="p-pdz" min="0.02" max="0.3" step="0.01" /></label>
+        <label>摇杆曲线 (expo) <b id="pv-pexpo"></b><input type="range" id="p-pexpo" min="0" max="0.9" step="0.05" /></label>
+        <div class="toggles">
+          <button class="tgl" id="tgl-padinv"><i></i>pitch 反向</button>
+          <button class="tgl on" id="tgl-rumble"><i></i>震动反馈</button>
+        </div>
+      </section>
       <section class="card params">
         <h3>参数 <small>只在上位机里用</small></h3>
         <label>最大速度 <b id="pv-maxv"></b><input type="range" id="p-maxv" min="300" max="2000" step="100" /></label>
@@ -85,6 +101,11 @@
           <div class="lock-ico">⌖</div>
           <div>点击画面进入操控</div>
           <small>鼠标锁定 · WASD 移动 · Esc 退出</small>
+        </div>
+        <div class="lock-hint pad-hint" id="pad-hint">
+          <div class="lock-ico">🎮</div>
+          <div>接上彩虹2 PRO 后按任意键唤醒</div>
+          <small>XInput 模式 (有线或 2.4G 接收器) · 按 Menu 使能 · View 急停</small>
         </div>
         <div class="stage-tools">
           <button class="btn tiny" id="btn-reset">云台回中 (B)</button>
@@ -109,6 +130,15 @@
         <div class="card joy">
           <h3>虚拟摇杆</h3>
           <canvas id="joy"></canvas>
+        </div>
+        <div class="card padviz">
+          <h3>手柄 <small id="pad-status">未检测到手柄</small></h3>
+          <div class="pad-body">
+            <canvas id="padviz"></canvas>
+            <div class="pad-map" id="pad-map"></div>
+          </div>
+          <div class="pad-legend">背键 (需在手柄上映射): <b>M2→RB 开火</b> · <b>M1→LB 瞄准</b> · M3→L3 加速 · M4→R3 减速</div>
+          <div class="pad-legend" id="pad-raw"></div>
         </div>
         <div class="card out">
           <h3>下发指令 <small id="v-seq">seq 0</small></h3>
@@ -172,6 +202,28 @@
   <div class="modal hidden" id="help">
     <div class="modal-box">
       <h2>键位说明 <small>RM 风格</small></h2>
+      <div class="help-pad">
+        <h4>手柄方案 · 墨将 彩虹2 PRO (XInput 模式)</h4>
+        <div class="help-grid">
+          <div><kbd>左摇杆</kbd><span>平移 (云台坐标系)</span></div>
+          <div><kbd>右摇杆</kbd><span>云台 Yaw / Pitch (速率控制)</span></div>
+          <div><kbd>RB</kbd><kbd>M2</kbd><span>开火 (需摩擦轮, 按住一直拨)</span></div>
+          <div><kbd>LB</kbd><kbd>M1</kbd><span>瞄准: 按住云台速率减半, 便于微调</span></div>
+          <div><kbd>LT</kbd><kbd>RT</kbd><span>底盘左转 / 右转 (发 wz, 扳得越深越快; 要 C 板和底盘板固件支持)</span></div>
+          <div><kbd>L3</kbd><kbd>M3</kbd><span>加速 ×1.5 (按住)</span></div>
+          <div><kbd>R3</kbd><kbd>M4</kbd><span>减速 ×0.3 (按住)</span></div>
+          <div><kbd>A</kbd><span>摩擦轮开关</span></div>
+          <div><kbd>Y</kbd><span>小陀螺开关</span></div>
+          <div><kbd>X</kbd><span>无力 (云台锁住后先按它)</span></div>
+          <div><kbd>B</kbd><span>云台回中 (朝底盘正前)</span></div>
+          <div><kbd>↑</kbd><kbd>↓</kbd><span>速度档位 ±10%</span></div>
+          <div><kbd>←</kbd><kbd>→</kbd><span>跟随 / 不跟随</span></div>
+          <div><kbd>View ⧉</kbd><span>急停; 急停中长按约 1 秒解除 (解除后是无力)</span></div>
+          <div><kbd>Menu ≡</kbd><span>使能 (无力→上次模式); 长按切无力</span></div>
+        </div>
+        <p class="note">背键出厂是 M1 = A、M2 = B, 要先在手柄上重新映射 (按住 FN 再按背键, 指示灯呼吸后按目标键; 或用 BIGBIG WON 助手): <b>M2 → RB (开火)</b>, <b>M1 → LB (瞄准)</b>, M3 → L3 (加速), M4 → R3 (减速)。RB / M2 不要开 Turbo。LT / RT 发的是底盘角速度 wz, 现在的 C 板固件还不用它, 要固件改了才会转。云台速率最高 100 °/s (固件斜坡上限), 目标最多领先实际角 12°, 松手就停。手柄断开时自动切无力, 窗口切到后台时手柄输入当作零。</p>
+        <h4>键鼠方案</h4>
+      </div>
       <div class="help-grid">
         <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>平移 (云台坐标系)</span></div>
         <div><kbd>Shift</kbd><span>加速 ×1.5</span></div>
@@ -190,7 +242,7 @@
         <div><kbd>Esc</kbd><span>释放鼠标</span></div>
         <div><kbd>`</kbd><span>打开/关闭本说明</span></div>
       </div>
-      <p class="note">手柄: 左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停</p>
+      <p class="note">键鼠方案下的辅助手柄: 左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停</p>
       <p class="note">车回“已使能”之前, 速度给 0、云台目标跟着车的实际角走; pitch 目标限在云台软限位 −10.8° ~ +5.8° (编码器角)。</p>
       <p class="note">浏览器默认无法拦截 <kbd>Ctrl</kbd>+<kbd>W</kbd>, 比赛操作请点右上角 ⛶ 进入全屏 (启用键盘锁定)。</p>
       <button class="btn primary" id="btn-help-close">知道了</button>
@@ -199,9 +251,10 @@
 
   <div class="credit">Created by JJJG</div>
 
-  <script src="js/protocol.js?v=1.1.0"></script>
-  <script src="js/transport.js?v=1.1.0"></script>
-  <script src="js/input.js?v=1.1.0"></script>
-  <script src="js/app.js?v=1.1.0"></script>
+  <script src="js/protocol.js?v=1.1.0-pad4"></script>
+  <script src="js/transport.js?v=1.1.0-pad4"></script>
+  <script src="js/input.js?v=1.1.0-pad4"></script>
+  <script src="js/gamepad.js?v=1.1.0-pad4"></script>
+  <script src="js/app.js?v=1.1.0-pad4"></script>
 </body>
 </html>
