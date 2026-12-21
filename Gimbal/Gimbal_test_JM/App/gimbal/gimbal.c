@@ -11,7 +11,7 @@
 #define GIMBAL_OFFLINE_TIMEOUT_MS    100U
 #define GIMBAL_DEG_PER_RAD           57.2957795f
 #define GIMBAL_RAD_PER_DEG           0.0174532925f
-#define GIMBAL_KT_NM_PER_A           1.84f     /* 输出轴每安培的力矩：WK4310H + 8:1 行星，资料包固件常数 Kt 0.23 × 减速比 8，没实测 */
+#define GIMBAL_KT_NM_PER_A           0.81f     /* 输出轴每安培力矩：RS02 + 7.75:1 行星（YH-JM-6012 预设 Kt 0.105 × 7.75） */
 
 /* 一个轴。yaw、pitch 数据形状相同，用同一套函数处理。 */
 typedef struct
@@ -26,7 +26,7 @@ typedef struct
     PID_t speed_pid;            /* 速度环：目标角速度看 speed_pid.target，输出电流 speed_pid.out */
     float angle_deg;            /* 编码器角，相对中值 */
     float rate_dps;             /* 电机角速度（相对底盘） */
-    float target_deg;           /* 经过限位和斜坡的目标，在本模式的坐标系里（IMU 模式下是对地的角） */
+    float target_deg;           /* 经过限位和斜坡的目标，在本模式的坐标系里（IMU 模式下 yaw 是对地的角，pitch 还是编码器角） */
     float ramp_dps;             /* 目标的角速度（斜坡速度），同一个坐标系；速度前馈按它给 */
 } GimbalAxis_t;
 
@@ -68,15 +68,16 @@ static void Gimbal_AxisRead(GimbalAxis_t *axis)
 }
 
 /* 一个轴的控制：目标限位 → 梯形斜坡 → 串级 PID（带速度、加速度前馈），返回电流。
-   fb_deg、fb_dps 是本模式的反馈：编码器模式传编码器角和电机转速，IMU 模式传 IMU 的对地角和角速度。
+   fb_deg、fb_dps 是本模式的反馈：编码器角和电机转速，IMU 模式下的 yaw 传 IMU 的对地角和角速度。
    机械限位是相对底盘的，所以目标先换到编码器系里限位、走斜坡，再换回本模式的坐标系。 */
 static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg, float fb_dps)
 {
-    /* 本模式坐标系比编码器系多出来的角，编码器模式下为 0 */
+    /* 本模式坐标系比编码器系多出来的角，反馈是编码器角时为 0 */
     float offset = Math_WrapDeg180(fb_deg - axis->angle_deg);
+    float raw_goal = Math_WrapDeg180(cmd_deg - offset);
     /* 现在的目标先拉回限位内：底盘转得比斜坡快时，目标也不会被带到限位外 */
     float cur = Math_Clamp(Math_WrapDeg180(axis->target_deg - offset), axis->min_deg, axis->max_deg);
-    float goal = Math_Clamp(Math_WrapDeg180(cmd_deg - offset), axis->min_deg, axis->max_deg);
+    float goal = Math_Clamp(raw_goal, axis->min_deg, axis->max_deg);
     float diff = goal - cur;
     const float accel_step = GIMBAL_RAMP_ACCEL_DPS2 * GIMBAL_DT_S;    /* 斜坡速度每周期最多变多少，°/s */
     const float last_ramp_dps = axis->ramp_dps;
@@ -85,32 +86,43 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     float ff_dps;
     float speed_target_dps;
 
-    /* 不限位的轴按最短方向走；有限位的轴不能跨过 ±180° 绕到背面去 */
-    if ((axis->max_deg - axis->min_deg) >= 360.0f)
+    /* 指令超出软限位且目标已停在限位边界时，offset（IMU − 编码器）的微小噪声不能再算进 ramp_dps：
+       否则 diff / dt 会把 0.01° 噪声放大成 ~10 °/s 假斜坡速度，引起速度前馈和摩擦前馈高频抖动。 */
+    if (((raw_goal < axis->min_deg) || (raw_goal > axis->max_deg)) &&
+        (fabsf(diff) <= 0.1f) && (fabsf(axis->ramp_dps) <= accel_step))
     {
-        diff = Math_WrapDeg180(diff);
+        axis->ramp_dps = 0.0f;
+        axis->target_deg = Math_WrapDeg180(goal + offset);
     }
+    else
+    {
+        /* 不限位的轴按最短方向走；有限位的轴不能跨过 ±180° 绕到背面去 */
+        if ((axis->max_deg - axis->min_deg) >= 360.0f)
+        {
+            diff = Math_WrapDeg180(diff);
+        }
 
-    /* 梯形斜坡。ramp_speed 是这一周期斜坡速度的大小，方向总是朝 goal，取三个上限里最小的：
-       1. 比上一周期最多快 accel_step，起步就是按最大加速度加速；
-       2. 最大速度；
-       3. 刹车：以后每周期减 accel_step、正好停在 goal 上的速度。从 n × accel_step 减到 0 要 n 个周期，
-          走 accel_step × dt × n(n+1)/2，让它等于 |diff| 解出 n。dt → 0 时就是 √(2 × 加速度 × |diff|)，
-          用离散的解，最后几个周期才不会减得比最大加速度猛。
-       指令掉头（diff 和上一周期的速度反号）时速度从 0 重新加，指令突然近到刹不住时直接压到刹车速度：
-       这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
-    ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
-    ramp_speed = fminf(ramp_speed + accel_step,
-                       fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
-                             accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
-    /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
-    if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
-    {
-        diff = copysignf(ramp_speed * GIMBAL_DT_S, diff);
+        /* 梯形斜坡。ramp_speed 是这一周期斜坡速度的大小，方向总是朝 goal，取三个上限里最小的：
+           1. 比上一周期最多快 accel_step，起步就是按最大加速度加速；
+           2. 最大速度；
+           3. 刹车：以后每周期减 accel_step、正好停在 goal 上的速度。从 n × accel_step 减到 0 要 n 个周期，
+              走 accel_step × dt × n(n+1)/2，让它等于 |diff| 解出 n。dt → 0 时就是 √(2 × 加速度 × |diff|)，
+              用离散的解，最后几个周期才不会减得比最大加速度猛。
+           指令掉头（diff 和上一周期的速度反号）时速度从 0 重新加，指令突然近到刹不住时直接压到刹车速度：
+           这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
+        ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
+        ramp_speed = fminf(ramp_speed + accel_step,
+                           fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
+                                 accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
+        /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
+        if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
+        {
+            diff = copysignf(ramp_speed * GIMBAL_DT_S, diff);
+        }
+        axis->ramp_dps = diff / GIMBAL_DT_S;
+        /* 底盘转、指令不变时，goal − cur 里的 offset 抵消，diff = 0，云台对地不动 */
+        axis->target_deg = Math_WrapDeg180(cur + diff + offset);
     }
-    axis->ramp_dps = diff / GIMBAL_DT_S;
-    /* 底盘转、指令不变时，goal − cur 里的 offset 抵消，diff = 0，云台对地不动 */
-    axis->target_deg = Math_WrapDeg180(cur + diff + offset);
 
     /* 速度前馈：目标的角速度直接给速度环。
        没有它，角度环只能靠误差产生这个速度，斜坡时会一直落后“斜坡速度 / 角度环 Kp”度。 */
@@ -160,7 +172,7 @@ static void Gimbal_UpdateMode(uint8_t online)
 
     if (mode != gimbal_mode)
     {
-        /* 角度环的反馈换了坐标系（编码器角和 IMU 角可能差上百度），要清，不然微分项会冲一下。
+        /* 角度环的反馈换了坐标系（yaw 的编码器角和 IMU 角可能差上百度），要清，不然微分项会冲一下。
            速度环只在从 RELAX 进闭环时清：它的积分抵消的是重力、摩擦，和坐标系无关，
            ENCODER ↔ IMU 时清掉的话，pitch 靠积分扛重力时会往下掉。 */
         PID_Reset(&gimbal_yaw.angle_pid);
@@ -171,10 +183,11 @@ static void Gimbal_UpdateMode(uint8_t online)
             PID_Reset(&gimbal_pitch.speed_pid);
         }
 
+        /* 模式 2：yaw 走 IMU 对地角，pitch 走编码器角（同位闭环，避开传动主路 15 Hz 弹性模态） */
         if (mode == GIMBAL_MODE_IMU)
         {
             gimbal_yaw.target_deg = gimbal_imu.yaw_deg;
-            gimbal_pitch.target_deg = gimbal_imu.pitch_deg;
+            gimbal_pitch.target_deg = gimbal_pitch.angle_deg;
         }
         else
         {
@@ -264,7 +277,8 @@ void Gimbal_Update(uint32_t now_tick)
                      (JM_IsOnline(&gimbal_pitch.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U)) ? 1U : 0U;
     Gimbal_UpdateMode(gimbal_online);
 
-    /* 两个闭环模式只是反馈不同：编码器模式用编码器角和电机转速，IMU 模式用 IMU 的对地角和角速度 */
+    /* 编码器模式两轴都用编码器；IMU 模式 yaw 用 IMU 对地角和角速度（扛底盘转弯/小陀螺），
+       pitch 仍用编码器角和电机转速（同位闭环，避开 15 Hz 传动弹性且 3v3 平地无坡）。 */
     if (gimbal_mode == GIMBAL_MODE_ENCODER)
     {
         yaw_current = Gimbal_AxisControl(&gimbal_yaw, gimbal_cmd.yaw_deg,
@@ -277,18 +291,21 @@ void Gimbal_Update(uint32_t now_tick)
         yaw_current = Gimbal_AxisControl(&gimbal_yaw, gimbal_cmd.yaw_deg,
                                          gimbal_imu.yaw_deg, gimbal_imu.yaw_rate_dps);
         pitch_current = Gimbal_AxisControl(&gimbal_pitch, gimbal_cmd.pitch_deg,
-                                           gimbal_imu.pitch_deg, gimbal_imu.pitch_rate_dps);
+                                           gimbal_pitch.angle_deg, gimbal_pitch.rate_dps);
     }
 
     /* 前馈，两个闭环模式都加。
        yaw 摩擦：跟着电机相对底盘的转速走，IMU 模式下也用 rate_dps（相对底盘），不用 IMU 的对地角速度。
-       pitch 重力：重力矩随 cos(pitch) 变化，用编码器 pitch。 */
+       pitch 重力：重力矩随 cos(pitch) 变化，用编码器 pitch。
+       pitch 摩擦：按斜坡速度 ramp_dps 给纯开环库仑前馈，起步时先垫上大部分动摩擦，静止归 0 且不激发弹性共振。 */
     if (gimbal_mode != GIMBAL_MODE_RELAX)
     {
         yaw_current += GIMBAL_YAW_FRICTION_FF *
                            Math_Clamp(gimbal_yaw.rate_dps / GIMBAL_YAW_FRICTION_BAND_DPS, -1.0f, 1.0f) +
                        GIMBAL_YAW_VISCOUS_FF * gimbal_yaw.rate_dps;
-        pitch_current += GIMBAL_PITCH_GRAVITY_FF * cosf(gimbal_pitch.angle_deg * GIMBAL_RAD_PER_DEG);
+        pitch_current += GIMBAL_PITCH_GRAVITY_FF * cosf(gimbal_pitch.angle_deg * GIMBAL_RAD_PER_DEG) +
+                         GIMBAL_PITCH_FRICTION_FF *
+                             Math_Clamp(gimbal_pitch.ramp_dps / GIMBAL_PITCH_FRICTION_BAND_DPS, -1.0f, 1.0f);
     }
 
     /* RELAX 时两个电流都是 0，电机也被停止 */

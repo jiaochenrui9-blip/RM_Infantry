@@ -3,7 +3,6 @@
 #include "main.h"
 #include "can.h"
 #include "spi.h"
-#include "usart.h"
 
 #include "can_bus.h"
 #include "chassis_link.h"
@@ -11,8 +10,8 @@
 #include "BMI088.h"
 #include "gimbal.h"
 #include "shoot.h"
-#include "robot_cmd.h"
-#include "pc_link_dma.h"
+#include "gimbal_test_cmd.h"
+#include "shoot_test_cmd.h"
 #include "ins.h"
 #include "USB.h"
 #include "tim.h"
@@ -35,6 +34,23 @@ static uint32_t robot_link_tick;    /* 上次发 0x110 时的 tick */
 static uint32_t Robot_NowUs(void)
 {
     return __HAL_TIM_GET_COUNTER(&htim2);
+}
+/* 跟着陀螺仪跑：DRDY 中断启动 DMA，读完一个样本就跑一次，样本出来到云台用上只隔 DMA 读取和 INS 解算。
+       离上个样本超过 ROBOT_SAMPLE_TIMEOUT_US（BMI088 初始化失败、DMA 卡住、DRDY 不来）就按 tick 跑，每个 tick 一次，编码器模式照常。
+       超时用 us 判：样本按陀螺仪自己的时钟出，和 tick 不同步，两个样本之间 tick 可能走 2，
+       按 tick 差判（差 2 就算超时）会在样本到之前误判、多跑一次。
+       传给模块的还是 tick：模块拿它判超时、计时，没有拿两次的 tick 差当 dt，两次之间 tick 差 0 或 2 都没事 */
+static uint8_t Robot_ShouldRun(uint32_t now)
+{
+    if (INS_IsSampleReady() != 0U)
+    {
+        return 1U;
+    }
+    if (now == robot_last_tick)
+    {
+        return 0U;
+    }
+    return ((Robot_NowUs() - INS_GetSampleUs()) > ROBOT_SAMPLE_TIMEOUT_US) ? 1U : 0U;
 }
 
 void Robot_Init(void)
@@ -78,13 +94,6 @@ void Robot_Init(void)
         Error_Handler();
     }
 
-    /* 上位机经 ESP32 来的指令：USART1 是板上的 4-pin 串口（外壳丝印 UART2，PA9 TX / PB7 RX），接车端 ESP32 的 Serial2，921600。
-       接收是 DMA 循环写、主循环读 NDTR，不用串口回调 */
-    if (PcLink_DMA_Start(&huart1) != HAL_OK)
-    {
-        Error_Handler();
-    }
-
     robot_last_tick = HAL_GetTick();
 }
 
@@ -93,18 +102,11 @@ void Robot_Loop(void)
     uint32_t now = HAL_GetTick();
     InsFeedback_t imu;
     GimbalFeedback_t gimbal_fb;
-    ShootFeedback_t shoot_fb;
     GimbalCmd_t gimbal_cmd;
     ChassisCmd_t chassis_cmd;
     ShootCmd_t shoot_cmd;
 
-    /* 跟着陀螺仪跑：DRDY 中断启动 DMA，读完一个样本就跑一次，样本出来到云台用上只隔 DMA 读取和 INS 解算。
-       离上个样本超过 ROBOT_SAMPLE_TIMEOUT_US（BMI088 初始化失败、DMA 卡住、DRDY 不来）就按 tick 跑，每个 tick 一次，编码器模式照常。
-       超时用 us 判：样本按陀螺仪自己的时钟出，和 tick 不同步，两个样本之间 tick 可能走 2，
-       按 tick 差判（差 2 就算超时）会在样本到之前误判、多跑一次。
-       传给模块的还是 tick：模块拿它判超时、计时，没有拿两次的 tick 差当 dt，两次之间 tick 差 0 或 2 都没事 */
-    if ((INS_IsSampleReady() == 0U) &&
-        ((now == robot_last_tick) || ((Robot_NowUs() - INS_GetSampleUs()) <= ROBOT_SAMPLE_TIMEOUT_US)))
+    if (Robot_ShouldRun(now) == 0U)
     {
         return;
     }
@@ -115,10 +117,10 @@ void Robot_Loop(void)
     INS_GetFeedback(&imu);
     Gimbal_SetImu(&imu);
 
-    /* 1. 指令：上位机经 ESP32 发来的控制帧，掉线、急停、没使能、IMU 没好、云台没进 IMU（电机掉线）时全部无力 */
+    /* 1. 指令：调参模式由调试器 / OpenOCD 写 gimbal_test、shoot_test 结构体直接下发 */
     Gimbal_GetFeedback(&gimbal_fb);
-    Shoot_GetFeedback(&shoot_fb);
-    RobotCmd_Update(now, &imu, &gimbal_fb, &shoot_fb, &gimbal_cmd, &chassis_cmd, &shoot_cmd);
+    GimbalTestCmd_Update(now, &gimbal_fb, &gimbal_cmd, &chassis_cmd);
+    ShootTestCmd_Update(&shoot_cmd);
     Gimbal_SetCmd(&gimbal_cmd);
     Shoot_SetCmd(&shoot_cmd);
 

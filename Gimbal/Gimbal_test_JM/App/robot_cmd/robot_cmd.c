@@ -51,7 +51,7 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
                                  ((PcLink_IsEstop() != 0U) ? PC_LINK_FLAG_ESTOP : 0U));
         status.heading = RobotCmd_ToCentiDeg(gimbal_fb->yaw_imu_deg - gimbal_fb->yaw_rel_deg);
         status.gimbal_yaw = RobotCmd_ToCentiDeg(gimbal_fb->yaw_imu_deg);
-        status.gimbal_pitch = RobotCmd_ToCentiDeg(gimbal_fb->pitch_imu_deg);
+        status.gimbal_pitch = RobotCmd_ToCentiDeg(gimbal_fb->pitch_rel_deg);
         status.err_code = ((gimbal_fb->online == 0U) || (shoot_fb->online == 0U)) ? PC_LINK_ERR_MOTOR_OFFLINE : 0U;
         len = (uint16_t)(len + PcLink_Pack(&buf[len], (uint16_t)(sizeof(buf) - len), PC_LINK_CMD_CAR_STATUS, &status, sizeof(status)));
         robot_cmd_status_tick = now_tick;

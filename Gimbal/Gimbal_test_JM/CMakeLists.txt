@@ -54,7 +54,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/robot.c
     App/gimbal/gimbal.c
     App/ins/ins.c
-    App/robot_cmd/robot_cmd.c
+    App/test_cmd/gimbal_test_cmd.c
+    App/test_cmd/shoot_test_cmd.c
     App/shoot/shoot.c
     App/USB/USB.c
 
@@ -74,9 +75,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${SHARED_DIR}/BSP/vofa.c
     # 板间通信，和底盘板共用一份：云台板只用 ChassisLink_SendCmd
     ${SHARED_DIR}/Link/chassis_link.c
-    # 上位机经 ESP32 的串口帧，和 RM-Link、RM-Tuner 同一个格式
-    ${SHARED_DIR}/Link/pc_link.c
-    ${SHARED_DIR}/Link/pc_link_dma.c
 )
 
 # Add include paths
@@ -84,7 +82,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App
     App/gimbal
     App/ins
-    App/robot_cmd
+    App/test_cmd
     App/shoot
     App/USB
 

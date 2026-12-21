@@ -1,11 +1,12 @@
 # Gimbal_F405_JM 笔记（F405 板跑云台，电机 YHorizon-JM）
 
-> `Gimbal/Gimbal_test_JM`（C 板版）的 F405 版：控制代码、Shared、参数都一样，只换了板子这一层。电机层（JM 原生协议、参数换算、方向、中值）和上板前要做的事看 `Gimbal_test_JM/notes.md`，模式、控制、IMU、发射的进度看 `Gimbal_test_RS05/notes.md`，这里只记和 C 板不一样的地方。
+> `Gimbal/Gimbal_test_JM`（C 板版）的 F405 版：只换了板子这一层，控制代码、Shared、参数照 C 板版（2026-12-21 C 板版在车上调好的那些还没跟过来，见「当前状态」）。电机层（JM 原生协议、参数换算、方向、中值）和上板前要做的事看 `Gimbal_test_JM/notes.md`，模式、控制、IMU、发射的进度看 `Gimbal_test_RS05/notes.md`，这里只记和 C 板不一样的地方。
 > 板子是队友打的 F405 板第二版（带 IMU 加热），引脚表见 `../../Chassis/Chassis_3508/notes.md`「这块板的硬件」「2026-11-17 第二版板子」。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-14 后来 目录整理：从 `F405_Project/Gimbal_test/Gimbal_JM` 挪到 `Gimbal/Gimbal_F405_JM`，改名 Gimbal_F405_JM（`.ioc` 文件名和里面的工程名、CMake 工程名跟着改，ELF 是 `build/Debug/Gimbal_F405_JM.elf`），`SHARED_DIR` 改成 `../../Shared`；代码没改，`.bin` 和改名前逐字节相同。2026-12-14 建：从 Gimbal_test_JM 复制，换成 F405 板；ARM 0 警告，没上板。
+> 最后更新：2026-12-21 只改本文件：C 板版 Gimbal_test_JM 在车上调好了（模式 2 yaw 用 IMU、pitch 用编码器，pitch 加了摩擦前馈，参数全部重调），这里的 `gimbal.c`、`gimbal.h`、`gimbal_config.h`、`robot_cmd.c` 还没跟过来，见「当前状态」。2026-12-14 后来 目录整理：从 `F405_Project/Gimbal_test/Gimbal_JM` 挪到 `Gimbal/Gimbal_F405_JM`，改名 Gimbal_F405_JM（`.ioc` 文件名和里面的工程名、CMake 工程名跟着改，ELF 是 `build/Debug/Gimbal_F405_JM.elf`），`SHARED_DIR` 改成 `../../Shared`；代码没改，`.bin` 和改名前逐字节相同。2026-12-14 建：从 Gimbal_test_JM 复制，换成 F405 板；ARM 0 警告，没上板。
 
 ## 当前状态
 
+- 2026-12-21：C 板版在车上调好了，这里还没同步。`gimbal.c`、`gimbal.h` 是 12-14 从 C 板版复制的那版（Kt 1.84、模式 2 下 pitch 用 IMU、没有 pitch 摩擦前馈）；`gimbal_config.h` 的增益、前馈、限幅还是按 WK4310H 换算的数；`robot_cmd.c` 回的 `gimbal_pitch` 还是 IMU 角。云台板换成 F405 时照 `Gimbal_test_JM/notes.md`「当前状态」还没做的第 2 条跟过来。
 - 2026-12-14 建。ARM Debug 全量编译 0 警告，FLASH 77164 B、RAM 12216 B（C 板版 76180 B / 12136 B，多的是 I2C3 和 STB 两个脚的初始化）。没上板。
 - 板子：第二版的加热电路实测没问题；CAN1 的 2-pin 线序（第二版网表是 1 CANH、2 CANL，和 C 板相反）已经改对。
 - 上板前要做的（C 板版那几条照样要做，见 `Gimbal_test_JM/notes.md`「当前状态」）：

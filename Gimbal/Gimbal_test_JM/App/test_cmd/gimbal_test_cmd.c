@@ -11,13 +11,14 @@ void GimbalTestCmd_Update(uint32_t now_tick, const GimbalFeedback_t *feedback,
     ChassisMode_e chassis_mode = gimbal_test.chassis_mode;
     uint8_t square_high = 0U;
 
-    /* 刚切模式：目标同步成新模式下的当前角，免得一进闭环云台就转去旧目标 */
+    /* 刚切模式：目标同步成新模式下的当前角，免得一进闭环云台就转去旧目标。
+       模式 2 下 yaw 走 IMU 对地角，pitch 仍走编码器角。 */
     if (mode != gimbal_test_last_mode)
     {
         if (mode == GIMBAL_MODE_IMU)
         {
             gimbal_test.yaw_deg = feedback->yaw_imu_deg;
-            gimbal_test.pitch_deg = feedback->pitch_imu_deg;
+            gimbal_test.pitch_deg = feedback->pitch_rel_deg;
         }
         else
         {
