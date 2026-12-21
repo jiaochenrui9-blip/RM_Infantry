@@ -26,30 +26,28 @@
    没这样标就读出来填：编码器角 = 方向 × (读数 − 中值)，所以新中值 = 旧中值 + 方向 × 在基准位置读到的编码器角。
    写的是折到 ±π 的值：差值本来就折到 ±180°，整圈不影响。 */
 #define GIMBAL_YAW_ZERO_RAD            (-0.3801f)
-#define GIMBAL_PITCH_ZERO_RAD          (-0.3398f)
+#define GIMBAL_PITCH_ZERO_RAD          (-0.2857f)
 
 /* 软限位（度，编码器角，编码器 / IMU 两个模式都按它限），在机械极限基础上往里留几度。
    yaw 能 360° 转时写 -180 / 180 就是不限位。IMU 模式下底盘带着云台顶在限位上转时，
    云台会超出软限位约“底盘角速度 / 角度环 Kp”度（Kp 8、30°/s 时约 4°），余量按这个留。
-   pitch：以水平为 0，无力时手推到两头读的编码器角（电机角，不是炮管角）是最下 −13.88°、最上约 +8.81°，各往里留 3° */
+   pitch：以水平为 0，按零点修正 +3.1° 后对应旧硬限位约 −17.0° ~ +5.7°，各往里留 3°（上电先在 mode 0 手推核对两端硬限位） */
 #define GIMBAL_YAW_MIN_DEG             (-180.0f)
 #define GIMBAL_YAW_MAX_DEG             (180.0f)  /* 360° 转时写 -180 / 180 就是不限位 */
-#define GIMBAL_PITCH_MIN_DEG           (-10.8f)
-#define GIMBAL_PITCH_MAX_DEG           (5.8f)
+#define GIMBAL_PITCH_MIN_DEG           (-13.9f)
+#define GIMBAL_PITCH_MAX_DEG           (2.7f)
 
-/* 电流限幅（A，JM 的 Iq），限的是 PID 加前馈的总电流。RS02 本体输出轴约 0.81 N·m/A、额定 12 A；空载起转约 0.3 A。
-   pitch 往上走要“重力 + 动摩擦”约 0.77 A，往上 6° 阶跃的峰值约 1.19 A，已经碰到这个限幅。 */
-#define GIMBAL_CURRENT_LIMIT           1.2f
+/* 电流限幅（A，JM 的 Iq），限的是 PID 加前馈的总电流。RS02 本体输出轴约 0.81 N·m/A、额定 12 A；空载起转约 0.3 A。 */
+#define GIMBAL_CURRENT_LIMIT           2.0f
 /* 角度环输出（目标角速度）限幅，度/秒 */
-#define GIMBAL_SPEED_LIMIT_DPS         200.0f
+#define GIMBAL_SPEED_LIMIT_DPS         450.0f
 /* 目标斜坡（梯形速度曲线）：指令一变，目标按最大加速度起步、最快按最大速度走，
    离指令只剩刹车距离（速度² / (2 × 最大加速度)）时按最大加速度减速，正好停在指令上。速度前馈就是目标的速度，
    起步、停下都连续变化。只限速度时目标走到头一下就停，速度前馈跟着一下没了，限幅电流刹停要走好几度，所以冲过头。
-   最大加速度要比电机在电流限幅下能做到的小，留出摩擦和速度环的余量：RS05 版车上 yaw 在 −0.67 N·m 时刹车约 1700~2000°/s²，
-   按一半左右取。需要的电流约 J × 加速度 / Kt（yaw J 约 0.02 kg·m²，Kt 见 gimbal.c）。
+   最大加速度要比电机在电流限幅下能做到的小，留出摩擦和速度环的余量；需要的电流约 J × 加速度 / Kt（Kt 见 gimbal.c）。
    代价：阶跃多走 最大速度 / 最大加速度 的时间；指令连续变化时，目标落后指令 速度² / (2 × 最大加速度)。 */
-#define GIMBAL_RAMP_DEG_PER_MS         0.1f      /* 最大速度：每毫秒（一个周期）最多走多少度，×1000 就是 °/s */
-#define GIMBAL_RAMP_ACCEL_DPS2         1000.0f   /* 最大加速度，°/s² */
+#define GIMBAL_RAMP_DEG_PER_MS         0.35f     /* 最大速度：每毫秒（一个周期）最多走多少度，×1000 就是 °/s */
+#define GIMBAL_RAMP_ACCEL_DPS2         1800.0f   /* 最大加速度，°/s² */
 /* 速度前馈系数：斜坡速度乘它加到速度环目标上（再按 GIMBAL_SPEED_LIMIT_DPS 限幅）。
    1 为完整前馈，0 为关闭；对比有无前馈时改这里。 */
 #define GIMBAL_SPEED_FF_RATIO          1.0f
@@ -59,10 +57,9 @@
 #define GIMBAL_PITCH_GRAVITY_FF        0.43f
 /* pitch 摩擦前馈：按斜坡速度 ramp_dps 的方向给纯开环库仑补偿，不引入反馈、不激发 15 Hz 弹性模态。
    公式：GIMBAL_PITCH_FRICTION_FF × clamp(ramp_dps / GIMBAL_PITCH_FRICTION_BAND_DPS, −1, 1)，填 0 关闭。
-   实测动摩擦约 0.33 A（最小单格 0.285 A），取约 67% 避免过补；过渡带取 30 °/s（1000 °/s² 下约 30 ms），
-   让往上减速快停住前提前平滑退完前馈，避免临停断崖撤力敲响 15 Hz 模态。 */
-#define GIMBAL_PITCH_FRICTION_FF       0.22f
-#define GIMBAL_PITCH_FRICTION_BAND_DPS 30.0f
+   实测动摩擦约 0.33 A（最小单格 0.285 A），按保守比例给并放宽过渡带，避免 50 Hz 鼠标慢推和临停撤力敲响 15 Hz 模态。 */
+#define GIMBAL_PITCH_FRICTION_FF       0.12f
+#define GIMBAL_PITCH_FRICTION_BAND_DPS 50.0f
 /* yaw 摩擦前馈：抵消 yaw 电机减速箱、轴承（上车后还有滑环）的动摩擦。摩擦跟着电机相对底盘的转速走；
    底盘转、云台对地不动时，这个转速就是 −底盘角速度，所以底盘带云台的那份摩擦也是它补。
    电流（A）= GIMBAL_YAW_FRICTION_FF × clamp(转速 / GIMBAL_YAW_FRICTION_BAND_DPS, −1, 1)
@@ -80,7 +77,7 @@
    yaw：沿用 RS05 版车上 10° 阶跃刹车时估的 0.019~0.023（电机转子不一样，JM 上没重测）。
    pitch：6° 阶跃从加速、减速段的电流差估出约 0.009，填 0：没加摩擦前馈时试过 0.008，往下的阶跃减速段
    摩擦本来就在刹车，前馈再刹，斜坡走完时离目标还差 0.85° 就停住了；加了摩擦前馈以后没再试。 */
-#define GIMBAL_YAW_INERTIA_KGM2        0.02f
+#define GIMBAL_YAW_INERTIA_KGM2        0.014f
 #define GIMBAL_PITCH_INERTIA_KGM2      0.0f
 
 /* PID。角度环：误差 deg → 目标角速度 dps；速度环：误差 dps → 电流（A）。两个模式共用一组。
@@ -92,13 +89,13 @@
 #define GIMBAL_YAW_ANGLE_KI            0.0f
 #define GIMBAL_YAW_ANGLE_KD            0.0f
 #define GIMBAL_YAW_SPEED_KP            0.015f
-#define GIMBAL_YAW_SPEED_KI            0.12f
+#define GIMBAL_YAW_SPEED_KI            0.14f
 #define GIMBAL_YAW_SPEED_KD            0.0f
 
-#define GIMBAL_PITCH_ANGLE_KP          10.0f
+#define GIMBAL_PITCH_ANGLE_KP          14.0f
 #define GIMBAL_PITCH_ANGLE_KI          0.0f
 #define GIMBAL_PITCH_ANGLE_KD          0.0f
-#define GIMBAL_PITCH_SPEED_KP          0.018f
+#define GIMBAL_PITCH_SPEED_KP          0.020f
 #define GIMBAL_PITCH_SPEED_KI          0.25f
 #define GIMBAL_PITCH_SPEED_KD          0.0f
 

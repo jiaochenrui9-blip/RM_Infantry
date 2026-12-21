@@ -3,6 +3,7 @@
 #include "main.h"
 #include "can.h"
 #include "spi.h"
+#include "usart.h"
 
 #include "can_bus.h"
 #include "chassis_link.h"
@@ -10,8 +11,8 @@
 #include "BMI088.h"
 #include "gimbal.h"
 #include "shoot.h"
-#include "gimbal_test_cmd.h"
-#include "shoot_test_cmd.h"
+#include "robot_cmd.h"
+#include "pc_link_dma.h"
 #include "ins.h"
 #include "USB.h"
 #include "tim.h"
@@ -94,6 +95,13 @@ void Robot_Init(void)
         Error_Handler();
     }
 
+    /* 上位机经 ESP32 来的指令：USART1 是板上的 4-pin 串口（外壳丝印 UART2，PA9 TX / PB7 RX），接车端 ESP32 的 Serial2，921600。
+       接收是 DMA 循环写、主循环读 NDTR，不用串口回调 */
+    if (PcLink_DMA_Start(&huart1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
     robot_last_tick = HAL_GetTick();
 }
 
@@ -102,6 +110,7 @@ void Robot_Loop(void)
     uint32_t now = HAL_GetTick();
     InsFeedback_t imu;
     GimbalFeedback_t gimbal_fb;
+    ShootFeedback_t shoot_fb;
     GimbalCmd_t gimbal_cmd;
     ChassisCmd_t chassis_cmd;
     ShootCmd_t shoot_cmd;
@@ -117,10 +126,10 @@ void Robot_Loop(void)
     INS_GetFeedback(&imu);
     Gimbal_SetImu(&imu);
 
-    /* 1. 指令：调参模式由调试器 / OpenOCD 写 gimbal_test、shoot_test 结构体直接下发 */
+    /* 1. 指令：上位机经 ESP32 发来的控制帧，掉线、急停、没使能、IMU 没好、云台没进 IMU（电机掉线）时全部无力 */
     Gimbal_GetFeedback(&gimbal_fb);
-    GimbalTestCmd_Update(now, &gimbal_fb, &gimbal_cmd, &chassis_cmd);
-    ShootTestCmd_Update(&shoot_cmd);
+    Shoot_GetFeedback(&shoot_fb);
+    RobotCmd_Update(now, &imu, &gimbal_fb, &shoot_fb, &gimbal_cmd, &chassis_cmd, &shoot_cmd);
     Gimbal_SetCmd(&gimbal_cmd);
     Shoot_SetCmd(&shoot_cmd);
 

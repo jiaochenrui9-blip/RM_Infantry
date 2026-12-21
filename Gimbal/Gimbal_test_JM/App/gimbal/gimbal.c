@@ -74,10 +74,9 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
 {
     /* 本模式坐标系比编码器系多出来的角，反馈是编码器角时为 0 */
     float offset = Math_WrapDeg180(fb_deg - axis->angle_deg);
-    float raw_goal = Math_WrapDeg180(cmd_deg - offset);
     /* 现在的目标先拉回限位内：底盘转得比斜坡快时，目标也不会被带到限位外 */
     float cur = Math_Clamp(Math_WrapDeg180(axis->target_deg - offset), axis->min_deg, axis->max_deg);
-    float goal = Math_Clamp(raw_goal, axis->min_deg, axis->max_deg);
+    float goal = Math_Clamp(Math_WrapDeg180(cmd_deg - offset), axis->min_deg, axis->max_deg);
     float diff = goal - cur;
     const float accel_step = GIMBAL_RAMP_ACCEL_DPS2 * GIMBAL_DT_S;    /* 斜坡速度每周期最多变多少，°/s */
     const float last_ramp_dps = axis->ramp_dps;
@@ -86,43 +85,32 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     float ff_dps;
     float speed_target_dps;
 
-    /* 指令超出软限位且目标已停在限位边界时，offset（IMU − 编码器）的微小噪声不能再算进 ramp_dps：
-       否则 diff / dt 会把 0.01° 噪声放大成 ~10 °/s 假斜坡速度，引起速度前馈和摩擦前馈高频抖动。 */
-    if (((raw_goal < axis->min_deg) || (raw_goal > axis->max_deg)) &&
-        (fabsf(diff) <= 0.1f) && (fabsf(axis->ramp_dps) <= accel_step))
+    /* 不限位的轴按最短方向走；有限位的轴不能跨过 ±180° 绕到背面去 */
+    if ((axis->max_deg - axis->min_deg) >= 360.0f)
     {
-        axis->ramp_dps = 0.0f;
-        axis->target_deg = Math_WrapDeg180(goal + offset);
+        diff = Math_WrapDeg180(diff);
     }
-    else
-    {
-        /* 不限位的轴按最短方向走；有限位的轴不能跨过 ±180° 绕到背面去 */
-        if ((axis->max_deg - axis->min_deg) >= 360.0f)
-        {
-            diff = Math_WrapDeg180(diff);
-        }
 
-        /* 梯形斜坡。ramp_speed 是这一周期斜坡速度的大小，方向总是朝 goal，取三个上限里最小的：
-           1. 比上一周期最多快 accel_step，起步就是按最大加速度加速；
-           2. 最大速度；
-           3. 刹车：以后每周期减 accel_step、正好停在 goal 上的速度。从 n × accel_step 减到 0 要 n 个周期，
-              走 accel_step × dt × n(n+1)/2，让它等于 |diff| 解出 n。dt → 0 时就是 √(2 × 加速度 × |diff|)，
-              用离散的解，最后几个周期才不会减得比最大加速度猛。
-           指令掉头（diff 和上一周期的速度反号）时速度从 0 重新加，指令突然近到刹不住时直接压到刹车速度：
-           这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
-        ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
-        ramp_speed = fminf(ramp_speed + accel_step,
-                           fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
-                                 accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
-        /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
-        if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
-        {
-            diff = copysignf(ramp_speed * GIMBAL_DT_S, diff);
-        }
-        axis->ramp_dps = diff / GIMBAL_DT_S;
-        /* 底盘转、指令不变时，goal − cur 里的 offset 抵消，diff = 0，云台对地不动 */
-        axis->target_deg = Math_WrapDeg180(cur + diff + offset);
+    /* 梯形斜坡。ramp_speed 是这一周期斜坡速度的大小，方向总是朝 goal，取三个上限里最小的：
+       1. 比上一周期最多快 accel_step，起步就是按最大加速度加速；
+       2. 最大速度；
+       3. 刹车：以后每周期减 accel_step、正好停在 goal 上的速度。从 n × accel_step 减到 0 要 n 个周期，
+          走 accel_step × dt × n(n+1)/2，让它等于 |diff| 解出 n。dt → 0 时就是 √(2 × 加速度 × |diff|)，
+          用离散的解，最后几个周期才不会减得比最大加速度猛。
+       指令掉头（diff 和上一周期的速度反号）时速度从 0 重新加，指令突然近到刹不住时直接压到刹车速度：
+       这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
+    ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
+    ramp_speed = fminf(ramp_speed + accel_step,
+                       fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
+                             accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
+    /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
+    if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
+    {
+        diff = copysignf(ramp_speed * GIMBAL_DT_S, diff);
     }
+    axis->ramp_dps = diff / GIMBAL_DT_S;
+    /* 底盘转、指令不变时，goal − cur 里的 offset 抵消，diff = 0，云台对地不动 */
+    axis->target_deg = Math_WrapDeg180(cur + diff + offset);
 
     /* 速度前馈：目标的角速度直接给速度环。
        没有它，角度环只能靠误差产生这个速度，斜坡时会一直落后“斜坡速度 / 角度环 Kp”度。 */

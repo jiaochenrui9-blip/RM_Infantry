@@ -6,11 +6,11 @@
 #define SHOOT_FRICTION_2_ESC_ID       2U
 #define SHOOT_FEEDER_ESC_ID           3U
 
-/* 方向待实测（RELAX 下手转看 speed_rpm 的符号）：摩擦轮逻辑正向 = 往外送弹，拨弹轮逻辑正向 = 进弹。
-   两个摩擦轮面对面装，往外送弹时电机转向相反，所以两个里多半有一个是 -1。 */
-#define SHOOT_FRICTION_1_DIRECTION    1
+/* 方向（1 或 -1）：摩擦轮逻辑正向 = 往外送弹，拨弹轮逻辑正向 = 进弹。
+   摩擦轮按 DJI_Motor_Driver 实测：ID1 = -1、ID2 = 1（面对面装转向相反）；拨弹盘 ID3 = -1。 */
+#define SHOOT_FRICTION_1_DIRECTION    (-1)
 #define SHOOT_FRICTION_2_DIRECTION    1
-#define SHOOT_FEEDER_DIRECTION        1
+#define SHOOT_FEEDER_DIRECTION        (-1)
 
 /* 任一电机这么久没反馈就锁进 RELAX，要先给一次 RELAX 指令才解除。电机层自己是 100 ms 清输出。 */
 #define SHOOT_OFFLINE_TIMEOUT_MS      50U

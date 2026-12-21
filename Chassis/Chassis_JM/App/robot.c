@@ -7,26 +7,25 @@
 
 #include "can_bus.h"
 #include "jm.h"
-#include "rs05.h"
 #include "Infantry_Chassis.h"
 #include "chassis_link.h"
-#include "gimbal_config.h"      /* 云台板 Gimbal_test_RS05 的那一份，这里只用 yaw 的 ID、方向、中值 */
+#include "gimbal_config.h"      /* 云台板 Gimbal_test_JM 的那一份，这里只用 yaw 的节点号、方向、中值 */
 #include "user_math.h"
 #include "BMI088.h"
 #include "ins.h"
 #include "USB.h"
 
-/* yaw RS05 超过这么久没回反馈（或者报了故障）就 RELAX：云台相对角停在旧值上，坐标变换、跟随都会转错。
-   云台板每 1 ms 给它发一帧指令，它每帧都回，正常最多隔 2 ms */
+/* yaw JM 超过这么久没回反馈（或者报了故障、多圈未建立）就 RELAX：云台相对角停在旧值上，坐标变换、跟随都会转错。
+   云台板每 1 ms 给它发一帧指令，它每帧都回 0x300+ID（每 100 ms 穿插一帧 0x380+ID 状态），正常最多隔 2 ms */
 #define ROBOT_YAW_TIMEOUT_MS    20U
 #define ROBOT_DEG_PER_RAD       57.2957795f
 
 /* 每路 CAN 只能有一个 manager，这路上的所有电机都注册进来（见根目录 notes.md 第 2 节）。 */
 static JM_Manager_t robot_can1;
-/* CAN2 是两块板之间那路，云台的 yaw RS05 也在上面，由云台板控制。这块板只收它的反馈，自己算云台相对角：
-   只收不发，不调 RS05_Manager_SendAll，不然就和云台板抢着给 yaw 发指令了 */
-static RS05_Manager_t robot_can2;
-static RS05_Motor_t robot_yaw;
+/* CAN2 是两块板之间那路，云台的 yaw JM 也在上面，由云台板控制。这块板只收它的反馈和状态，自己算云台相对角：
+   只收不发，不调 JM_Manager_SendAll(&robot_can2)，不然就和云台板抢着给 yaw 发指令了 */
+static JM_Manager_t robot_can2;
+static JM_Motor_t robot_yaw;
 
 static uint32_t robot_last_tick;
 static uint32_t robot_chassis_tick;     /* 上次调 Chassis_Update 时的 tick */
@@ -34,7 +33,7 @@ static uint32_t robot_chassis_tick;     /* 上次调 Chassis_Update 时的 tick 
 void Robot_Init(void)
 {
     if ((JM_Manager_Init(&robot_can1, &hcan1) != HAL_OK) ||
-        (RS05_Manager_Init(&robot_can2, &hcan2) != HAL_OK))
+        (JM_Manager_Init(&robot_can2, &hcan2) != HAL_OK))
     {
         Error_Handler();
     }
@@ -45,9 +44,9 @@ void Robot_Init(void)
         Error_Handler();
     }
 
-    /* 云台主控的指令从两块板之间那路 CAN 来，这块板是 CAN2（CN8 / CN9）。yaw RS05 注册进来只为收它的反馈。 */
+    /* 云台主控的指令从两块板之间那路 CAN 来，这块板是 CAN2（CN8 / CN9）。yaw JM 注册进来只为收它的反馈和状态。 */
     if ((ChassisLink_Init(&hcan2) != HAL_OK) ||
-        (RS05_Register(&robot_can2, &robot_yaw, GIMBAL_YAW_CAN_ID) != HAL_OK))
+        (JM_Register(&robot_can2, &robot_yaw, GIMBAL_YAW_CAN_ID) != HAL_OK))
     {
         Error_Handler();
     }
@@ -57,10 +56,10 @@ void Robot_Init(void)
        底盘现在不用它的结果，失败也不影响底盘，原因看 ins.c 里的 ins_init_status（BMI088_Status_t）。 */
     (void)INS_Init(&hspi1, &htim3);
 
-    /* JM_Manager_Start 给 CAN1 配组 3（收 0x300~0x3FF：JM 的反馈和状态）并启动 CAN1；
-       RS05_Manager_Start 给 CAN2 配组 15（只收类型 2 的反馈：yaw、pitch 的都进来，驱动按 ID 只认 yaw）并启动 CAN2 */
+    /* JM_Manager_Start 给 CAN1 配组 3、给 CAN2 配组 17（均收 0x300~0x3FF：JM 的反馈和状态）并启动两路 CAN；
+       CAN2 另有组 16 收 0x110 板间指令，驱动按节点号只认云台 yaw */
     if ((JM_Manager_Start(&robot_can1) != HAL_OK) ||
-        (RS05_Manager_Start(&robot_can2) != HAL_OK))
+        (JM_Manager_Start(&robot_can2) != HAL_OK))
     {
         Error_Handler();
     }
@@ -85,11 +84,11 @@ void Robot_Loop(void)
     INS_GetFeedback(&imu);
 
     /* 1. 指令：模式、平移速度是云台主控经 0x110 发来的（10 ms 一帧），超时给 RELAX。
-          云台相对角不用 0x110 里的，用 yaw RS05 每 1 ms 回给云台板的反馈自己算，和云台板 gimbal.c 的 Gimbal_AxisRead 同一个算法 */
+          云台相对角不用 0x110 里的，用 yaw JM 每 1 ms 回给云台板的反馈自己算，和云台板 gimbal.c 的 Gimbal_AxisRead 同一个算法 */
     ChassisLink_GetCmd(now, &cmd);
     cmd.gimbal_yaw_rel_deg = (float)GIMBAL_YAW_DIRECTION *
                              Math_WrapDeg180((robot_yaw.position_rad - GIMBAL_YAW_ZERO_RAD) * ROBOT_DEG_PER_RAD);
-    if (RS05_IsOnline(&robot_yaw, now, ROBOT_YAW_TIMEOUT_MS) == 0U)
+    if (JM_IsOnline(&robot_yaw, now, ROBOT_YAW_TIMEOUT_MS) == 0U)
     {
         cmd.mode = CHASSIS_MODE_RELAX;
     }
@@ -112,7 +111,7 @@ void Robot_Loop(void)
 }
 
 /* HAL 的 CAN 接收回调：每次读一帧，交给这路上的每个驱动，各自按 ID 只处理自己的帧。
-   CAN1 上是底盘的 4 个 JM（0x300 反馈、0x380 状态）；CAN2 上是板间指令 0x110（标准帧）和云台两个 RS05 的反馈（扩展帧）。 */
+   CAN1 上是底盘的 4 个 JM（0x300 反馈、0x380 状态）；CAN2 上是板间指令 0x110 和云台 JM 的反馈/状态（均标准帧）。 */
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
 {
     CAN_RxHeaderTypeDef header;
@@ -130,7 +129,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     else if (hcan == &hcan2)
     {
         ChassisLink_ProcessRxFrame(&header, data);
-        RS05_Manager_ProcessRxFrame(&robot_can2, &header, data);
+        JM_Manager_ProcessRxFrame(&robot_can2, &header, data);
     }
 }
 
