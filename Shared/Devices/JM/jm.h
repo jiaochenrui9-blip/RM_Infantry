@@ -14,16 +14,18 @@
  *   不出力、上一条是电流  → DISABLE（0x200+ID，Byte0 = 0x02）：关桥、清掉保持的目标，回 0x280+ID（ACK，没有位置）
  *   不出力                → GET_FEEDBACK（0x200+ID，Byte0 = 0x11），回 0x300+ID
  *   每 JM_STATUS_PERIOD_MS → GET_STATUS（0x200+ID，Byte0 = 0x10）顶替这一帧，回 0x380+ID（故障、警告）；
- *                            若不出力、已关桥且仅报 1.8 指令超时（0x0080），先发 CLEAR_FAULT（0x04），下一轮再发 GET_STATUS
+ *                            要清指令超时的故障时，先用一轮发 CLEAR_FAULT（Byte0 = 0x04，回 0x280+ID），下一轮再问
  * 不出力不能发 0 A：桥还开着，固件也当作有指令；双编码器上电没定出圈数时，补定圈要关桥、没有指令才跑。
  * 0x300 里没有故障和警告：有故障时电流指令不回 0x300，GET_FEEDBACK 照回；多圈位置未建立不挡指令，
  * 电机照样按回退的单圈位置出力。0x380 的主动上报只在新出现时发一次，主机晚上电就收不到，所以定时问。
  *
  * 1.6 固件没有指令超时：最后一条非零电流一直保持，直到新指令、DISABLE 或故障，主机停发（断点、死机、CAN 断开）电机照样出力；
- * 1.8 固件带 50 ms 指令租约，超时后关桥并闩锁 0x0080，不出力时由驱动发 CLEAR_FAULT 恢复，其余故障不自动清。
+ * 1.8 固件带 50 ms 指令租约，超时后关桥并闩锁故障 bit7。不出力、DISABLE 已经发过、又没有别的故障时，驱动自动清它；
+ * 别的故障不自动清，要断电或者外部发 CLEAR_FAULT。
  *
- * 重发缓存：管理帧的 Command + Sequence 和电机缓存的上一条应答相同时，固件只重发那条应答、不执行。
- * DISABLE、GET_STATUS 的应答进缓存，所以这两种每发一条 Sequence 加 1；主机复位后不知道电机缓存的是哪条，
+ * 重发缓存：管理帧的 Command + Sequence 和电机缓存的上一条应答相同时，固件只重发那条应答、不执行
+ * （1.7 及更早；1.8 起下面这几种每次都执行，Sequence 照样加 1 不影响）。
+ * DISABLE、CLEAR_FAULT、GET_STATUS 的应答进缓存，所以这三种每发一条 Sequence 加 1；主机复位后不知道电机缓存的是哪条，
  * 注册后的第一帧先发 GET_STATUS，之后的 DISABLE 就一定执行。GET_FEEDBACK 的应答不进缓存。
  *
  * ID 区：0x200 是广播 DISABLE，0x201~0x23F 是节点 1~63 的管理帧，和大疆电机的控制帧 0x200、反馈 0x201~ 重叠，
@@ -51,7 +53,8 @@ typedef struct
     float current_a;            /* Iq 指令，A；正电流使反馈的位置、速度增大。限幅由调用者做，驱动只钳到固件上限 */
     uint8_t driving;            /* 1：上一条实时指令是电流，桥可能开着，不出力时先发 DISABLE。
                                    注册时为 1：主机复位前电机可能还在出力 */
-    uint8_t sequence;           /* 下一条 DISABLE / GET_STATUS 用的 Sequence */
+    uint8_t sequence;           /* 下一条 DISABLE / CLEAR_FAULT / GET_STATUS 用的 Sequence */
+    uint8_t clear_sent;         /* 1：这个周期已经发过 CLEAR_FAULT，下一轮该问状态了 */
     uint32_t status_tick;       /* 上一次发 GET_STATUS 的 HAL tick */
 
     /* 反馈，接收中断里写、主循环直接读：每个字段是一次 32 位以内的写，读不到半个值 */
@@ -60,7 +63,7 @@ typedef struct
     float velocity_rad_s;       /* 输出轴角速度，0.1 rad/s 一格 */
     uint32_t feedback_tick;     /* 最后一次 0x300 的 HAL tick，0 表示还没收到过 */
     uint16_t fault;             /* 0x380：bit0 过温、1 过流、3 欠压、4 编码器、7 指令超时（1.8 租约到期）、10 校准、11 电流采样。
-                                   都是闩锁的；仅 0x0080 在不出力且已关桥时由驱动自动发 CLEAR_FAULT 清除，其余需断电或外部清 */
+                                   都是闩锁的，驱动只自动清 bit7（条件见文件开头） */
     uint8_t warning;            /* 0x380 Byte7 bit0~4：bit0 板温 ≥ 80 °C，bit4 多圈位置未建立（单编码器不报）。
                                    还没收到过 0x380 时按 bit4 置位算 */
 } JM_Motor_t;
@@ -71,7 +74,6 @@ typedef struct
     JM_Motor_t *motors[JM_MOTOR_MAX];
     uint8_t count;
     uint8_t next;               /* SendAll 下一个发的电机（下标，轮流） */
-    uint8_t clear_pending;      /* 位图（bit i 对应 motors[i]）：1 表示刚发过 CLEAR_FAULT，下一轮补发 GET_STATUS */
 } JM_Manager_t;
 
 HAL_StatusTypeDef JM_Manager_Init(JM_Manager_t *manager, CAN_HandleTypeDef *hcan);

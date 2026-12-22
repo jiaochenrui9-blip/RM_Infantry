@@ -76,43 +76,39 @@ static int32_t JM_ReadI32(const uint8_t *data)
                      ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24));
 }
 
+/* 只有指令超时这一个故障、不出力、DISABLE 也发过了，才自动清；有别的故障就留着等人查 */
+static uint8_t JM_NeedClearFault(const JM_Motor_t *motor)
+{
+    return ((motor->fault == JM_FAULT_CMD_TIMEOUT) && (motor->enable == 0U) && (motor->driving == 0U) &&
+            (motor->clear_sent == 0U)) ? 1U : 0U;
+}
+
 /* 给一个电机发这一轮的那一帧（见 jm.h 开头）。进了邮箱才改状态，没进的下次轮到时重发 */
-static HAL_StatusTypeDef JM_SendMotor(CAN_HandleTypeDef *hcan, JM_Motor_t *motor,
-                                      uint8_t *clear_pending, uint8_t mask, uint32_t now_tick)
+static HAL_StatusTypeDef JM_SendMotor(CAN_HandleTypeDef *hcan, JM_Motor_t *motor, uint32_t now_tick)
 {
     HAL_StatusTypeDef status;
 
-    /* 刚发过 CLEAR_FAULT 时，下一轮紧接着发 GET_STATUS 刷新 fault，并更新 status_tick 进入下一个 100 ms 周期 */
-    if ((*clear_pending & mask) != 0U)
-    {
-        status = JM_SendMgmt(hcan, motor->id, JM_CMD_GET_STATUS, motor->sequence);
-        if (status == HAL_OK)
-        {
-            motor->sequence++;
-            motor->status_tick = now_tick;
-            *clear_pending &= (uint8_t)(~mask);
-        }
-        return status;
-    }
-    /* 问状态排最前：注册后的第一帧必须是它（见 jm.h 开头的重发缓存）。
-       不出力、已关桥且仅报 1.8 指令超时（0x0080）时，借问状态周期先发一次 CLEAR_FAULT，
-       下一轮再问状态确认是否清掉；清不掉或掉线时按 100 ms 节拍重试，不占满总线。 */
+    /* 问状态排最前：注册后的第一帧必须是它（见 jm.h 开头的重发缓存） */
     if ((int32_t)(now_tick - motor->status_tick) >= (int32_t)JM_STATUS_PERIOD_MS)
     {
-        if ((motor->enable == 0U) && (motor->driving == 0U) && (motor->fault == JM_FAULT_CMD_TIMEOUT))
+        /* 先清再问，各占一轮：固件清完会冲掉接收队列，紧跟着发的 GET_STATUS 可能一起被丢。
+           这里不更新 status_tick，下一轮还会进来问状态；没清掉就等下个周期再试 */
+        if (JM_NeedClearFault(motor) != 0U)
         {
             status = JM_SendMgmt(hcan, motor->id, JM_CMD_CLEAR_FAULT, motor->sequence);
             if (status == HAL_OK)
             {
                 motor->sequence++;
-                *clear_pending |= mask;
+                motor->clear_sent = 1U;
             }
             return status;
         }
+
         status = JM_SendMgmt(hcan, motor->id, JM_CMD_GET_STATUS, motor->sequence);
         if (status == HAL_OK)
         {
             motor->sequence++;
+            motor->clear_sent = 0U;
             motor->status_tick = now_tick;
         }
         return status;
@@ -219,11 +215,9 @@ HAL_StatusTypeDef JM_Manager_SendAll(JM_Manager_t *manager)
     frames = (manager->count < JM_SEND_PER_CALL) ? manager->count : (uint8_t)JM_SEND_PER_CALL;
     for (uint8_t i = 0U; i < frames; i++)
     {
-        uint8_t index = manager->next;
-        HAL_StatusTypeDef status = JM_SendMotor(manager->hcan, manager->motors[index],
-                                                &manager->clear_pending, (uint8_t)(1U << index), now_tick);
+        HAL_StatusTypeDef status = JM_SendMotor(manager->hcan, manager->motors[manager->next], now_tick);
 
-        manager->next = (uint8_t)((index + 1U) % manager->count);
+        manager->next = (uint8_t)((manager->next + 1U) % manager->count);
         if ((status != HAL_OK) && (result == HAL_OK))
         {
             result = status;
