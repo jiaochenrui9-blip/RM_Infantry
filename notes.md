@@ -507,6 +507,9 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 - 第 3 步（12-10 开工）：电脑这边 `Pi_Bridge/tools/udp_probe.py` 加了 `--mode hb`（agent 写）：发 HEARTBEAT 帧（timestamp 填序号），收 C 板回的 src 2 心跳算全程往返，数 CAR_STATUS；“没回”里包括 C 板合并掉的（约 1 ms 一个周期，同一个周期里收齐几个心跳只回最后一个）。打包和 PROTOCOL.md 的心跳向量、RM-Link `protocol.js` 随机打包的 4000 帧逐字节对过，本机假 Pi 上各项计数都对。pi_bridge 的转发还没写，架构定了：只改 main.c；UDP → 串口按长度把关（9~189 B、开头 0xA5、包长 = data_len + 9），不对整包丢，不验 CRC（C 板验）。所以一个 UDP 包里拼两帧会被整包丢掉，电脑那边（第 4 步 RM-Link 的 UDP、以后 RM-Tuner 走 UDP）一定要一次发一帧。`ESP-NOW/main/frame.h` 多导出了 `FRAME_SOF`（从 frame.c 挪过去，frame.o 逐字节没变，ESP32 不用重烧）。细节见 Pi_Bridge/notes.md 第 3 步「架构和分步」和记录。
 - 3a（12-10，做完）：pi_bridge 接成桥，第一版 ab57d58，按评审改 9078fe5（长度上下限 9~189 两头都含；write 失败、只写进一部分都要打；sendto 失败每秒只打一次；每秒那行加了没对端、长度不对、发失败、UDP 最大间隔）。上板电脑 `udp_probe.py --mode hb` 50 Hz 60 s：电脑 ⇄ Pi 两个方向 0 丢，全程往返中位 15.2 ms，同时段只走 Wi-Fi 是 10.7 ms。跨模块要记住：心跳的“没回”不全是丢包，热点卡顿后心跳成串到 C 板，一个周期只回一个（这次 43 个全是这样）；第 2 步说的热点卡顿接成桥以后在 Pi 上也量到了，Pi 收包间隔超过 100 ms，换成控制帧 C 板会判离线。3a 之后转发从 main.c 拆进 bridge.c / bridge.h（162551f），行为不变。下一步 3b（边界）。细节见 Pi_Bridge/notes.md 第 3 步记录「3a」「拆文件」。
   - 跨模块要记住：电脑上的 Python 脚本要 ms 级定时的，从后台起（比如 agent 的 shell 里）时 `timeBeginPeriod(1)` 约 3 s 后就不管用了，select(1 ms) 实际又是 15.6 ms；先 `SetProcessInformation` 关掉 `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` 再调，`udp_probe.py` 开头有现成的写法。
+- 换网（12-18）：电脑、Pi 都改连小主机开的 FeixueAP（2.4 GHz 信道 1，网段 10.42.0.0/24），短名 `k1` 照样能用。`udp_probe.py` echo 打 Pi 上的 C 回环 50 Hz 60 s：0 丢，往返中位 2.3 ms（手机热点 10.4）、最大 31.4 ms，回包间隔没有超过 100 ms 的。60 s 碰不碰得上几分钟一段的卡顿说不准，长时间的看 3c 的 10 分钟。Pi 的系统时间停在 12-10（NTP 没对上），pi_bridge 用单调时钟，不受影响。细节见 Pi_Bridge/notes.md 第 2 步记录「换网」。
+- 3b（12-18，做完，没改代码；C 板 Gimbal_test_JM）：坏包只记“长度不对”、不写串口、不换对端；9 B、189 B 帧和 CRC16 错的帧原样转，C 板只丢 CRC16 错的；回包跟着最后一个发来有效包的走（两台电脑同时连，回包会来回跳）。对端关了 Pi 照发、sendto 不报错：Linux 上没 connect 的 UDP socket 不收 ICMP 错误（`man 7 udp` 说会收，和实测不符）。跨模块要记住：这台电脑和 Pi 之间经 Wi-Fi 两个方向都收不到 ICMP 端口不可达，第 4 步 RM-Link 判不出“Pi 上程序没开”，只能当成收不到数据。细节见 Pi_Bridge/notes.md 第 3 步记录「3b」。
+- 3c（12-18，做完）：hb 10 分钟，电脑 ⇄ Pi 两个方向 0 丢，没回的 47 个（0.16%）全是 C 板合并了成串到的心跳；丢弃计数全程 0；Pi 收包间隔最大 67 ms（有一段 4 s 的 57~67 ms），没有超过 100 ms 的，换成控制帧 C 板这 10 分钟不会判离线；全程往返中位 5.1 ms（≈ Wi-Fi 2.3 + 串口 2.75）。**Pi_Bridge 第 3 步做完，下一步第 4 步 RM-Link 加「UDP → Muse Pi」**。细节见 Pi_Bridge/notes.md 第 3 步记录「3c」。
 
 ## 2026-12-10 电机可能全换 YHorizon-JM 驱动板（只评估：查了资料包、源码和 RS02 手册，代码没改）
 
@@ -1096,3 +1099,24 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
   - ins 里先取 `ins_drdy_us`、再 `GetSample` 的顺序不能变（GetSample 置 IDLE 以后下一个 DRDY 就会改写它）。
   - 接口一改，6 个工程的 ins.c、5 个 USB.c、Attitude.c 都要跟着改；`BMI088_Status_t` 的数值不动（`gimbal_watch.py` 的 `BMI088_NAMES` 按数值翻译 `ins_init_status`）。
 - 顺带查到：手册 6.1 节要求连续两次写寄存器之间至少 2 µs（SPI 时序表的 tIDLE_wacc，正常模式）。陀螺仪三条中断配置（INT_IO_CONF、INT_IO_MAP、INT_CTRL）是连着写的，中间只隔 HAL 调用本身的时间；C 板上初始化成功过（三条都在回读校验里）。
+
+## 2026-12-19 工程代码评估与调车阻塞点梳理
+
+对当前仓库主线代码做了一次整车调车视角的通读排查（覆盖 `Shared/`、`Gimbal_test_RS05`、`Gimbal_F405_JM`、`Chassis_3508`、`Chassis_JM`）：
+
+- **代码底子**：分层（BSP / Devices / Algorithm / Link / App / robot.c）清楚；PID（测量值微分、梯形积分、条件抗饱和）、Mahony 姿态解算 + DRDY DMA + 恒温标定、云台梯形斜坡与前馈、全向轮云台系斜坡与等比缩放、发射防卡弹反转状态机、串口循环 DMA 轮询 + CRC、掉线锁 RELAX 机制完整。
+- **RS05 云台 + M3508 底盘路线（`Gimbal_test_RS05` + `Chassis_3508`）**：按现有代码可以把基础功能（云台稳像、底盘跟随/不跟随/小陀螺、基本连发与退弹、失联保护）调通。主要局限与待处理项：
+  1. 发射机构未上板验证，`shoot_config.h` 三个电机方向目前全为 `1`，`motor_control.c` 速度环积分限幅写死 `1000.0f`（约 1.2 A），带弹或底盘大负载时可能不够；单发点射未做。
+  2. 缺少独立遥控器链路（DR16 / ELRS 未接主控），仅靠无线桥上位机（手机热点卡顿 > 100 ms 会触发无力；ESP-NOW 带电机未验）。
+  3. 无底盘功率控制/电流总限幅；底盘几何尺寸（轮径 0.076 m、旋转半径 0.20 m）与 yaw 转动第 6 圈卡滞待实车核查；pitch 四连杆间隙与非线性限制 IMU 模式增益，重力前馈按 `cos` 拟合只能近似补偿。
+- **全 JM 路线（`Gimbal_F405_JM` / `Gimbal_test_JM` + `Chassis_JM`）**：当前代码不能直接整车调通，需先解决 4 个硬阻塞：
+  1. **底盘收不到 JM yaw**：`Chassis_JM/App/robot.c` 与 `CMakeLists.txt` 仍引用 `Gimbal_test_RS05` 的 `gimbal_config.h` 并用 `RS05_Manager_t` 收 CAN2，云台换 JM 后底盘 20 ms 必超时锁死 RELAX。
+  2. **JM 1.8 租约闩锁无法自恢复**：云台 JM 1.8 带 50 ms 指令租约，超时闩锁 `fault` bit7，但 `Shared/Devices/JM/jm.c` 未实现 `CLEAR_FAULT`，且 `JM_IsOnline` 见 `fault != 0` 直接判离线；底盘若仍用无超时固件则断 CAN 有飞车风险。
+  3. **云台 JM 参数按错本体**：`Gimbal_F405_JM` / `Gimbal_test_JM` 的 `gimbal_config.h` 与 `gimbal.c`（`GIMBAL_KT_NM_PER_A = 1.84f`）仍按 WK4310H 换算，而实际装机为 RS02（~0.86 N·m/A）；当前 `GIMBAL_CURRENT_LIMIT = 0.36f`（空载起转约 0.3 A）不足以推动云台；中值与 `INS_INSTALL_MATRIX` 尚未标定。
+  4. **原生 0x300 速度分辨率粗（0.1 rad/s ≈ 5.7°/s）**：底盘够用，但云台编码器模式内环与 yaw 摩擦前馈（死区带 10°/s 不到 2 格）调参受限，需直接以 IMU 模式为主调。
+  - 12-21 进展：第 1 条 `Chassis_JM` 改了（工作区，见其 notes）；第 3 条 `Gimbal_test_JM` 改了（Kt 0.81，中值、限位标了，参数在车上重调），`Gimbal_F405_JM` 没跟；第 4 条：yaw 按 IMU 模式调，pitch 两个模式都用编码器（IMU 进 pitch 的闭环会激起传动里约 15 Hz 的弹性；3v3 场地没坡），加了摩擦前馈照样调出来了，小陀螺等都测过，见 `Gimbal_test_JM/notes.md`；第 2 条（`CLEAR_FAULT`）加了，见第 7 节表 12-22 那行。
+- **工程维护风险**：多套板型/电机靠整目录复制并存，调车期建议锁定一套主线组合，避免 `gimbal_config.h` 与驱动改动在副本间漂移。
+- **JM 1.8 路线补完已知项后的深层隐患**：
+  1. `jm.c` 切 `RELAX` 时仅发一次 `DISABLE` 就清 `driving`，不确认 `0x280` ACK；若该帧丢失，在 1.8 上 50 ms 后会直接闩锁 bit7；且 1.8 的 `CLEAR_FAULT` 要求三相电流 ≤ 1 A，需要重试机制（重试有了：没清掉每 100 ms 再试一次；ACK 还是不看）。
+  2. CAN 位时序不统一：云台 CAN1 与底盘 CAN2 为 71.4% 采样点 / `SJW=1TQ`，底盘 CAN1 为 81% / `SJW=4TQ`，过滑环和长线时云台 CAN1 / 底盘 CAN2 抗抖动偏弱。
+  3. JM 1.8 租约与重发等新行为在电机固件侧尚未充分实机验收，调车遇异常需区分主机逻辑与电机固件问题。

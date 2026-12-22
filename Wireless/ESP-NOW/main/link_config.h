@@ -2,7 +2,7 @@
 #define LINK_CONFIG_H
 
 /* 1 = 桥端：插电脑 USB，数据走 UART0；0 = 车端：UART2 接 C 板。两块板各烧一次，烧之前改这里 */
-#define LINK_IS_BRIDGE          1
+#define LINK_IS_BRIDGE          0
 
 #define LINK_CHANNEL            1       /* Wi-Fi 信道，两块板要一样 */
 #define LINK_UART_BAUD          921600  /* 和两个上位机、C 板 USART1 一样 */

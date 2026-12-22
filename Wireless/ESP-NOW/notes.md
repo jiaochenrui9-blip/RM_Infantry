@@ -160,3 +160,9 @@
     - 9 种故意改坏的版本都在前 434 个字节内报不一致。
     - MinGW `-Wall -Wextra -Wconversion` 0 警告。
 - 两块板上还是旧固件，拆帧结果一样，不用为这个重烧；以后因为别的改动重烧时会一起带上。
+
+## 2026-12-20 目录迁移后的编译与烧录环境修复
+
+- 工程从 `C:\Project\RM_Infantry\ESP-NOW` 迁到 `C:\Project\RM_Infantry\Wireless\ESP-NOW` 后，`build/CMakeCache.txt` 残留旧路径导致 `idf.py` 拒绝编译和烧录；同时 `.vscode/settings.json` 中的 `idf.port` 仍为 `COM19`、`clangd.arguments` 仍指向旧 `build` 目录。
+- 已更新 `.vscode/settings.json`：`idf.port` 改为当前 CH340 所在端口 `COM11`（`esptool` 只读握手正常，芯片 `ESP32-D0WD-V3 rev3.1`，MAC `e0:8c:fe:59:1b:d0`），`--compile-commands-dir` 改为 `c:\Project\RM_Infantry\Wireless\ESP-NOW\build`。
+- 已执行 `idf.py fullclean` 并完成新路径下的全量编译（当前 `LINK_IS_BRIDGE 1` 桥端，`ESP-NOW.bin` 为 `0xbab10` / 764688 B）；本次未执行烧录。烧录前按目标板确认 `main/link_config.h` 中的 `LINK_IS_BRIDGE`，换 USB 口时需重新确认端口号。

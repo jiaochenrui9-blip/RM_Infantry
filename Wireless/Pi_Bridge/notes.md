@@ -2,7 +2,7 @@
 
 > 记进度和注意事项。一步一个对话：开工前先看「当前进度」「开发流程」和这一步的条目；做完把结果记在这一步下面，再改「当前进度」。
 
-## 当前进度（2026-12-10）
+## 当前进度（2026-12-18）
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
@@ -20,6 +20,10 @@
   - pi_bridge 的转发：架构和分步定了（UDP → 串口按长度把关、不验 CRC；只改 main.c），见第 3 步「架构和分步」。
   - 3a 做完：第一版 ab57d58（两个方向的转发、对端、长度检查是我写的，评审里必须改的两处我改了），评审剩下的和每秒那行、UDP 间隔统计 agent 改完（9078fe5）；本机 WSL 用 pty 当串口、python 假 C 板测过坏包和 9 B / 189 B 边界帧。上板 60 s：电脑 ⇄ Pi 两个方向 0 丢，Pi 每秒那行和预计的一样，全程往返中位 15.2 ms（同时段 echo 10.7 ms）；“没回”的都是 C 板合并了成串到的心跳。热点卡顿那几秒，Pi 收包间隔有 5 秒超过 100 ms（C 板的超时）。细节见第 3 步记录「3a」。下一步 3b（边界包在板上再跑一遍；探针关了以后 sendto 报不报错，在板子回环上看）。
   - 拆文件（3a 之后，agent 拆，162551f）：两个方向的转发、对端、每秒的计数和那一行从 main.c 搬进 `bridge.c` / `bridge.h`，对外三个函数（`bridge_serial_to_udp`、`bridge_udp_to_serial`、`bridge_print_stats`）；main.c 只剩参数、打开、poll 循环和定时。行为不变：WSL 假 C 板复测、板上 20 s 都和拆之前一样。见第 3 步记录「拆文件」。
+- 换网（12-18）：电脑、Pi 都改连小主机开的 FeixueAP（2.4 GHz 信道 1，10.42.0.0/24；Pi 10.42.0.131，电脑 WLAN 10.42.0.231），短名 `k1` 照样能用。udp_probe echo 打 udp_echo 50 Hz 60 s：0 丢，往返中位 2.3、最大 31.4 ms，回包间隔没有超过 100 ms 的（手机热点是中位 10.4 ms、每分钟几次超过 100 ms）。长时间的看 3c 的 10 分钟。板子仓库推到 939e5b3，在 `Wireless/Pi_Bridge` 下重编 0 警告，旧路径的 build 删了。Pi 的系统时间停在 12-10（NTP 没对上），不影响 pi_bridge。见第 2 步记录「换网」。
+- 3b 做完（12-18，C 板 Gimbal_test_JM，没改代码）：电脑开两个端口冒充两台电脑。8 个该挡的包全记“长度不对”、一个字节没写进串口、对端不换；9 B、189 B、CRC16 错的帧原样转，C 板只丢了 CRC16 错的那帧；回包跟着最后一个发来有效包的走。对端关了以后 Pi 照发、发失败 0；板子回环上内核每帧都回了 ICMP 端口不可达，sendto 照样不报错（没 connect 的 UDP socket 不收这类错误）。电脑经 Wi-Fi 不回 ICMP。见第 3 步记录「3b」。
+- 3c 做完（12-18）：hb 10 分钟，电脑 ⇄ Pi 两个方向 0 丢（Pi 收 30000；C 板回 29953 个，电脑收到 29953 个），没回的 47 个全是 C 板合并了成串到的心跳；丢弃计数全程 0；Pi 收包间隔最大 67 ms，没有超过 100 ms 的；全程往返中位 5.1 ms（≈ Wi-Fi 2.3 + 串口 2.75）。见第 3 步记录「3c」。
+- **第 3 步做完。下一步第 4 步：RM-Link 加「UDP → Muse Pi」**（不是 Linux C 主线，agent 写、我审）。
 
 ## 要做成什么样
 
@@ -27,7 +31,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
 ```
 现有（不动）：RM-Link ─USB 串口 921600─ 桥端 ESP32 ═ESP-NOW═ 车端 ESP32 ─UART 921600─ C 板 USART1
-新加：        RM-Link ═UDP（手机热点 Wi-Fi）═ Muse Pi 上的 pi_bridge ─CH340 921600─ C 板 USART1
+新加：        RM-Link ═UDP（Wi-Fi，现在是小主机开的 FeixueAP）═ Muse Pi 上的 pi_bridge ─CH340 921600─ C 板 USART1
 ```
 
 - RM-Link 的「传输方式」下拉框加一项「UDP → Muse Pi」，填主机名（默认短名 `k1`，不用 `k1.local`，见「开发流程」）和端口；「串口 → ESP32 发射端」「模拟车」不动。
@@ -82,7 +86,7 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 
   为什么用短名（2026-12-08 实测）：HostName 写 `k1.local` 时，`ssh k1` 每次 33~34 s 才连上（两个 ssh 一样），时间全花在解析上。Windows 先问 DNS，手机热点的 DNS（10.224.43.153）不回答 k1.local，问一次 11 s 超时，等完才走 mDNS；代理网卡 Bettbox 的 DNS（198.18.0.1）0.3 s 就回“不存在”，不是它拖的。在 PowerShell 里敲 `ssh -t k1 …` 前 30 多秒什么都不显示，看着像卡死。不带点的短名 Windows 不去等 DNS，直接在局域网里问：解析第一次 2.7 s，之后有缓存。改成短名以后 `ssh k1` 第一次 3.3 s、之后 0.6 s 左右，`git ls-remote board` 0.65 s，和直接用 IP 一样。
 
-  板子上不写死 IP：热点的网段是手机定的（10.224.43.0/24，手机自己是 .153），换了网段，写死 IP 的板子就上不了网，只能接屏幕或网线去改；DHCP 下 12-07、12-08 两天都是 10.224.43.12。急用时也可以 `ssh 10.224.43.12`（config 里有这个 Host，known_hosts 里也有）。
+  板子上不写死 IP：热点的网段是手机定的（10.224.43.0/24，手机自己是 .153），换了网段，写死 IP 的板子就上不了网，只能接屏幕或网线去改；DHCP 下 12-07、12-08 两天都是 10.224.43.12；12-18 换到小主机的 FeixueAP，网段变成 10.42.0.0/24，板子 10.42.0.131。急用时也可以直接用 IP：`ssh -o HostKeyAlias=k1.local feixue@10.42.0.131`（known_hosts 里没有这个 IP，借 k1.local 那条核主机密钥）；config 里的 `Host 10.224.43.12` 是手机热点时的，现在用不上。
 - 板子上建空仓库，允许推送时直接更新工作区：
 
   ```
@@ -350,6 +354,19 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - 2b 经 Wi-Fi（电脑上临时 python 发）：0 B 的包回 0 B；300 B、2000 B（超过 MTU 1500，分片到 Pi 再拼起来）都回 200 B（缓冲区大小）。第一次 0 B 的没回，是发的时候 pi_bridge 还没起来（ssh 和发包同时开始，pi_bridge 第 1 秒只收到后两个）；它跑着时再发两个 0 B 的，都回了 0 B。
   - 电脑收不到端口不可达：往 Pi 上没人收的 9001 发 3 个包，Pi 的 `/proc/net/snmp` 里 Icmp 的 OutDestUnreachs 涨了 3（Pi 回了 ICMP 端口不可达），电脑这边 recv 只是超时，没有 ConnectionResetError。本机 127.0.0.1 上会抛（见上面 udp_probe 那条），经 Wi-Fi 到 Pi 不抛；原因没查，Windows 防火墙、手机热点都可能把这个 ICMP 挡掉。所以经 Wi-Fi 时 udp_probe 的“端口不可达”一直是 0，Pi 上程序没开看着就是全丢；第 4 步 RM-Link 要测的“Pi 程序没开时会不会报错”，在这台电脑上多半收不到报错。
 
+记录「换网」（2026-12-18）：
+
+- 网络：小主机（主机名 feixue，细节在 `D:\linux\notes.md`）的 Intel 7260 用 NetworkManager 开热点 FeixueAP：只能开 2.4 GHz（5 GHz 信道都是 no IR），现在信道 1；`ipv4.method shared`，网关 10.42.0.1，DHCP 分 10.42.0.x。
+  - Pi：10.42.0.131，130 Mbit/s，信号 95。手机热点「vivo X200s」那条连接还在、自动连接开着，FeixueAP 没了会连回去。
+  - 电脑：WLAN 10.42.0.231（802.11n、WPA3，RSSI −36 dBm，发送速率 130 Mbps）；同时有线接小主机（192.168.10.2，FeixueLAN）。去 10.42.0.0/24 走 WLAN，所以电脑 ⇄ Pi 还是两跳无线（电脑 → 小主机 → Pi），和手机热点时一样。
+- `ssh k1` 0.54 s，短名照样能用，ssh config 不用改。急用 IP：`ssh -o HostKeyAlias=k1.local feixue@10.42.0.131`（known_hosts 里没有这个 IP，借 k1.local 那条核主机密钥）。
+- 板子上的仓库还是 12-14 目录整理之前的 9b0fcb2：`git push board HEAD:main` 快进到 939e5b3（12 s），`Wireless/Pi_Bridge` 下 cmake 0 警告。旧路径 `~/RM_Infantry/Pi_Bridge/` 只剩不受 git 管的 build，删了。
+- udp_probe（echo，50 Hz 60 s，19:24:45 起）打 Pi 上的 udp_echo（`setsid timeout 90 ~/study/udp/udp_echo > /dev/null 2>&1 < /dev/null &`，每包那行不走 ssh）：
+  - 发 3000 收 3000，0 丢 0 重复；往返最小 1.7、中位 2.3、最大 31.4 ms，没有超过 50 ms 的；相邻回包最大间隔 40.5 ms，没有超过 100 ms 的。每秒中位 2.0~3.1 ms。
+  - 手机热点时（2a）中位 10.4、最大 103.4 ms，回包间隔超过 100 ms 11 次。2a 时 udp_echo 每包经 ssh 打一行、pi_bridge 不打，中位都是 10 ms 左右，所以降下来的是网络，不是少了那行打印。
+  - 60 s 只说明平时：手机热点的卡顿几分钟来一段，60 s 不一定碰得上。长时间的看 3c 的 10 分钟（hb 经 pi_bridge 到 C 板）。原来打算的三路 ping 先不做：没碰到卡顿，用不着分是哪一跳。
+- Pi 的系统时间停在 12-10：电脑 12-18 19:19:38 时 Pi 是 12-10 18:40:06，慢 8 天 39 分。`timedatectl`：没同步，timesyncd 在跑，发给 ntp.aliyun.com（203.107.6.88）的包一个回复都没有（Packet count 0），RTC 读出来是 2000-01-01。推测是开机时 timesyncd 把时钟拨到它上次存下的时刻，之后一直没对上；NTP 为什么不通（FeixueAP 下 UDP 123 出不去？）没查。pi_bridge 用 CLOCK_MONOTONIC，不受影响；只是板子上的文件时间、`ping -D` 的时间戳和电脑对不上。
+
 ### 第 3 步：接成桥——UDP ⇄ 串口透传
 
 把两半接起来，用电脑上的脚本验证电脑 ⇄ Pi ⇄ C 板全程，先不动 RM-Link。
@@ -455,6 +472,31 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
   - WSL `-O0` / `-O2` 0 警告，WSL 里 CMake 也编过；pty 假 C 板那组复测（hb 10 s、8 个该挡的包、9 / 189 B 边界帧、CRC16 错的帧、换对端），数和拆之前一样。
   - 板上 CMake 0 警告；接 C 板 `udp_probe.py --mode hb` 20 s：发 1000 回 1000，坏包 0、对不上 0，CAR_STATUS 每秒 20.0；Pi 每秒那行和 3a 一样（串口收 1330、写 750 B，UDP 收 50、发 70，长度不对、发失败 0）。往返中位 15.9 ms，比 3a 的 15.2、15.3 高 0.6~0.7 ms；拆文件只是每个包多一层函数调用，解释不了这么多，多半是两次之间 Wi-Fi 的波动。
 
+记录「3b」（2026-12-18）：
+
+- 条件：C 板烧的 Gimbal_test_JM（link 逻辑和 Gimbal_test_RS05 一样：每 50 ms 一帧 CAR_STATUS，只回 src 0 的心跳），CH340 接 J30；pi_bridge 在 939e5b3 上编（转发代码和 162551f 一样）；网络是 FeixueAP。不发控制帧，C 板一直是 mode 0、flags 0x00。
+- 电脑上的临时脚本（没进仓库）开两个 UDP 端口 A、B 冒充两台电脑：pi_bridge 按 IP + 端口记对端，同一台电脑的两个端口和两台电脑在它看来一样。打包、拆包 import `tools/udp_probe.py` 里的。边界帧用没定义的命令码 0x00FF：C 板 `PcLink_ProcessFrame` 里没有这个 case，进 default 丢掉，碰不到云台。
+  - 阶段 1：A 50 Hz 发 200 个心跳（4 s），第 2 s 时 B 连发 8 个该挡的包（和 3a 本机测的同一组：0、1、8 B，SOF 错、短 1 B、长 1 B 的心跳，data_len 181 的 190 B，帧头写 191 的 300 B）。Pi 那一秒 UDP 收 58、长度不对 8、串口写 750 B（只有 A 的 50 个心跳）；A 的 200 个心跳全回、状态帧没断；B 一包没收到，对端没换。
+  - 阶段 2：A 停，B 发 9 B、189 B（cmd 0x00FF）、CRC16 错的心跳（timestamp 1001），隔 100 ms 再发正常心跳（1002）。Pi 那一秒收 4、写 228 B（9 + 189 + 15 + 15）、长度不对 0，四帧都原样转了；C 板只回了 1002：CRC16 错的整帧丢了，189 B 帧以后拆帧也没乱。B 发第一帧后 9 ms 起状态帧改发给 B，2 s 收 40 帧，A 一帧没有。
+  - 阶段 3：A 发一个心跳（2001），回复和之后的状态帧回到 A（1.5 s 30 帧），B 收不到了。回包跟着最后一个发来有效包的走。
+  - Pi 每秒那行的“最大间隔”在阶段 2、3 那两秒是 1519、1861 ms：A 停发到 B 来包、B 停发到 A 来包的空档。不分对端算，和 C 板看到的控制帧空档是一回事。
+- 对端关了以后：A、B 关掉，Pi 每秒照样往 A 的旧端口发 20 帧，发失败 0。这 3 s 里 Pi 的 `/proc/net/snmp` Icmp InDestUnreachs 没涨，电脑没回端口不可达（多半是 Windows 防火墙不回，没查）。加上第 2 步反方向的（Pi 回了、电脑收不到），这台电脑和 Pi 之间经 Wi-Fi 两个方向都收不到 ICMP 端口不可达。
+- 板子回环（Pi 上的 python 从 127.0.0.1 发一个心跳给 pi_bridge，收 0.5 s 后关掉端口）：0.5 s 收到 11 帧状态和心跳回复 3001；关掉以后 pi_bridge 每秒照样往这个端口发 20 帧、发失败 0，同一段时间内核给每帧都生成了 ICMP 端口不可达（3 s 里 InDestUnreachs、OutDestUnreachs 各 +60，回环不限速）。
+  - 所以板子的内核（6.6）上，没 connect 的 UDP socket 收到 ICMP 错误，sendto 不报错，poll 也不报 POLLERR（报了的话 recvfrom 会返回 ECONNREFUSED，pi_bridge 按出错退出；它一直在跑）。和 WSL 6.18 一样。内核 `__udp4_lib_err`：没开 IP_RECVERR 时只给 connect 过的 socket 记错误。板子上 `man 7 udp` 的 Error handling 一节说没 connect 也会报，和实测不符，以实测为准。
+  - pi_bridge 不靠报错判断对端还在不在，对端只看最后来包的，所以这样正好：对端关了不会让 pi_bridge 退出。
+- 碰到的坑：`ssh k1 '…; pkill -f build/pi_bridge; …'` 把执行这串命令的 shell 自己也杀了（它的命令行里也有这个字符串），ssh 返回 255、后面的命令没跑。按进程名停：`pkill -x pi_bridge`。
+- 3b 做完。
+
+记录「3c」（2026-12-18，条件同 3b）：
+
+- 板上 `setsid timeout 640 …/pi_bridge … > /tmp/bridge_3c.log &`，电脑 `udp_probe.py --mode hb --seconds 600`（19:46:12~19:56:13），每秒那几百行都存进文件，跑完再汇总。
+- 电脑：发 30000、回 29953、没回 47（0.16%），坏包 0、对不上 0；往返最小 2.4、中位 5.1、最大 57.5 ms，超过 50 ms 3 个、超过 100 ms 0 个；相邻回包最大间隔 66.9 ms，超过 100 ms 0 次；CAR_STATUS 12020 帧，每秒 20.0。
+- Pi：UDP 收 30000（电脑 → Pi 0 丢），串口写 450000 B（30000 个心跳）；全程长度不对 0、发失败 0，探针开着时没对端 0。串口收 800253 B 全部成帧，C 板回的心跳按成帧字节算（(成帧 − 状态 × 29) / 15）正好 29953，和电脑收到的一样，Pi → 电脑也 0 丢。所以没回的 47 个全是 C 板合并了成串到的心跳，不是丢包。
+  - 有 17 行“收 ≠ 成帧”，差 ±17 B，下一行补回来，全程收 = 成帧。推测（数字对得上）：C 板把心跳回复（15 B）和状态帧（29 B）一次发出，CH340 按 32 B 一个 USB 包切成 15 + 17，秒的边界落在两个包之间。按每行的“串口收”算心跳个数会被这个取整弄少，要用成帧字节、按全程总数算。
+- 卡顿：Pi 每秒的 UDP 最大间隔最大 67 ms，超过 50 ms 的 6 秒，没有超过 100 ms 的。没回的 41 个集中在 19:48:11~14 这 4 s：Pi 收包间隔每秒最大 57~67 ms，包成串到，往返中位升到 10~15 ms、最大 57.5 ms；剩下 6 个分散在 6 秒里各 1 个。是电脑、小主机还是 Pi 哪一跳卡的没分。手机热点那边一次停 100~300 ms，这里最长 67 ms，离 C 板 100 ms 的超时还有 33 ms：这 10 分钟换成 RM-Link 的控制帧，C 板一次都不会判离线。
+- 全程往返中位 5.1 ms ≈ 同一天 echo 的 2.3 ms + 第 1 步串口那段的 2.75 ms，加得上。3a 在手机热点上是 15.2 ms 对 echo 10.7 ms，多出 4.5 ms，那次没细分。
+- 3c 做完，第 3 步做完。
+
 ### 第 4 步：RM-Link 加「UDP → Muse Pi」
 
 RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent 可以写，我审。
@@ -496,8 +538,8 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 - 板子：Muse Pi Pro（K1，riscv64：8 核 SpacemiT X60，两簇各 4 核，最高 1.6 GHz，调速策略 performance，一直跑在 1.6 GHz；8 GB 内存，没有 swap；板载 64 GB eMMC，根分区 ext4 用了 12%），Bianbu 2.3.5（Ubuntu 24.04 底子），内核 6.6.63（PREEMPT，不是实时内核），开机进图形界面（labwc）；gcc 13.2.0、cmake 3.28.3、git 2.43.0、Python 3.12.3，装了 gdb、strace 6.8。
 - GPU（12-09 读的）：Imagination PowerVR，设备树 `imggpu@cac00000`（compatible `img,rgx`），驱动 pvrsrvkm 编进内核；K1 公开的规格写的是 BXE-2-32，板子上没读到型号字符串。用户态装了 img-gpu-powervr 24.2：EGL / OpenGL ES、Vulkan（`/etc/vulkan/icd.d/powervr_icd.json`）、OpenCL（`/etc/OpenCL/vendors/IMG.icd`）。`/dev/dri/renderD128` 是 root:render 660，ACL 只给了占着屏幕的 initer；feixue 不在 render、video 组，从 ssh 用不了（eglinfo 实测 Permission denied，退回 Mesa 的软件渲染 softpipe）。要用就 `sudo usermod -aG render,video feixue`，重新登录生效。Pi_Bridge 用不到。
 - Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑用短名 `k1` 解析（`k1.local` 在手机热点下每次要 30 多秒，见「开发流程」）。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
-- 网络：板子和电脑都连手机热点「vivo X200s」，IP 是 DHCP 分的（2026-12-07 板子 10.224.43.12，电脑 10.224.43.96）。板子上没装 ufw、`iw`。
-  - 12-09 读的：板子连的是热点的 5 GHz（信道 48，速率 270 Mbit/s，信号 90）。网卡是板载 RTL8852BS（SDIO），驱动 rtl8852bs v1.19.17。省电：NetworkManager 全局 `wifi.powersave = 3`（开），热点这条连接没单独设（`802-11-wireless.powersave` 是 0，用全局的）；驱动参数 `rtw_lps_mode=4`、`rtw_ips_mode=5`，含义没查。网口 end0 插着线、链路是通的，但没有地址。
+- 网络（12-18 起）：板子和电脑都连小主机开的 FeixueAP（2.4 GHz 信道 1，10.42.0.0/24，DHCP：板子 10.42.0.131，电脑 WLAN 10.42.0.231；见第 2 步记录「换网」）。之前连手机热点「vivo X200s」（12-07 板子 10.224.43.12，电脑 10.224.43.96），板子上那条连接还在。板子上没装 ufw、`iw`。
+  - 网卡是板载 RTL8852BS（SDIO），驱动 rtl8852bs v1.19.17（12-09 读的）。省电：NetworkManager 全局 `wifi.powersave = 3`（开），FeixueAP、热点这两条连接都没单独设（`802-11-wireless.powersave` 是 0，用全局的）；驱动参数 `rtw_lps_mode=4`、`rtw_ips_mode=5`，含义没查。网口 end0 插着线、链路是通的，但没有地址。连热点时是 5 GHz 信道 48、270 Mbit/s、信号 90；连 FeixueAP 是 2.4 GHz、130 Mbit/s、信号 95。
 - 后台（12-09 读的）：负载一直是 2.00，是内核线程 vq0、vq1 常驻 D 状态（Linux 的负载把 D 状态也算进去），不是在占 CPU。自动更新开着（unattended-upgrades、apt-daily 两个定时器，每天更新列表、自动升级），走的是手机流量，后台装包时可能带来延迟尖峰，第 5 步长时间跑、第 6 步上车前考虑关掉。安装器 calamares 开机就在跑（占约 45 MB）：SDDM 自动登录系统用户 initer（`/etc/sddm.conf` 里 `User=initer`），跑 calamares 的 OEM 首次开机设置（`/etc/calamares/settings.conf` 里 `oem-setup: true`），就是 `D:\linux\notes.md` 说的 LXQt“开机引导”；12-04 刷机后没接显示器，还没走完，每次开机都会起来。fwupd 也在。ssh 由 ssh.socket 按需启动（ssh.service 本身是 disabled），重启后照样能连。
 - CH340（1a86:7523，ch341 驱动）→ `/dev/ttyUSB0`，接在板上 VL817 集线器的 USB 2.0 那半边，全速 12 Mbit/s。
 - C 板这一路：USART1（PA9 TX / PB7 RX），J30 4-pin，921600 8N1，DMA 接收、主循环读 NDTR。100 ms 收不到控制帧整车无力；急停锁存，只有急停帧 active=0 能解；只回 src 0 的心跳；不开上位机也每 50 ms 发 CAR_STATUS。
@@ -506,7 +548,7 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 ## 要实测的
 
 - CH340 在 Linux 上跑 921600：第 0 步 C 板 → Pi 读原始字节，3 s 60 帧、字节数正好对上、seq 连续；Pi → C 板 1c 验了（每 100 ms 一帧心跳，61 s 609 帧全回）。
-- Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量了，会：手机热点隔一阵有几秒一段的卡顿，一次停 60~100 ms、最长 235 ms，看着是手机自己，不是 Pi 的省电（见第 2 步记录）。打算换成小主机开 Wi-Fi 当路由器（手机 USB 共享上网给它，见第 2 步记录），换好再量；第 5 步长时间跑。
+- Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量了，会：手机热点隔一阵有几秒一段的卡顿，一次停 60~100 ms、最长 235 ms，看着是手机自己，不是 Pi 的省电（见第 2 步记录）。12-18 换成小主机开的 FeixueAP：60 s 没有一次超过 100 ms，往返中位 2.3 ms（见第 2 步记录「换网」）；3c 经 pi_bridge 跑 10 分钟，Pi 收包间隔最大 67 ms，有一段 4 s 的小卡顿（57~67 ms），没有超过 100 ms 的（见第 3 步记录「3c」）。更长的看第 5 步的 30 分钟。
 - Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步。第 2 步已知：经 Wi-Fi 时电脑收不到 Pi 回的 ICMP 端口不可达（Pi 发了，电脑的 recv 只是超时），所以 RM-Link 多半看不到报错，只是收不到数据；UDP 回包 Windows 防火墙没拦（第 2 步来回都通）。
 
 ## 参考
