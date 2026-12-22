@@ -2,7 +2,9 @@
 """
 可调参数表、波形通道约定，以及从固件的 *_config.h 读当前写死的值。
 
-参数 ID 和 firmware/common/rm_tuner_protocol.h 的 RMT_P_* 一一对应（tests 里对照）。
+参数 ID 和 firmware/common/rm_tuner_protocol.h 的 RMT_P_* 一一对应；云台那 31 个和 C 板
+Gimbal_test_JM/App/gimbal/gimbal.c 的 gimbal_params 是同一张表，范围也一样（tests 里都有对照）。
+底盘、发射、恒温的参数车上还没接，车端回“没有这个参数”。
 参数的“工程值”只从 config 头里读，这里不另存一份：config.h 改了，上位机下次启动就跟着变。
 """
 
@@ -12,11 +14,11 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-# config 头在仓库里的位置（相对 RM_Infantry 根目录）。INS 的恒温参数是 C 板上那份
+# config 头在仓库里的位置（相对 RM_Infantry 根目录）。云台、发射、恒温是 C 板上的工程
 HEADER_PATHS = {
-    "gimbal_config.h": "Gimbal/Gimbal_test_RS05/App/gimbal/gimbal_config.h",
-    "shoot_config.h": "Gimbal/Gimbal_test_RS05/App/shoot/shoot_config.h",
-    "ins_config.h": "Gimbal/Gimbal_test_RS05/App/ins/ins_config.h",
+    "gimbal_config.h": "Gimbal/Gimbal_test_JM/App/gimbal/gimbal_config.h",
+    "shoot_config.h": "Gimbal/Gimbal_test_JM/App/shoot/shoot_config.h",
+    "ins_config.h": "Gimbal/Gimbal_test_JM/App/ins/ins_config.h",
     "chassis_config.h": "Chassis/Chassis_3508/App/chassis_config.h",
 }
 
@@ -52,59 +54,66 @@ SAFETY = "安全限幅"
 G, S, I, C = "gimbal_config.h", "shoot_config.h", "ins_config.h", "chassis_config.h"
 
 PARAMS: List[Param] = [
-    # 云台 Yaw（RS05 ID 1）
+    # 云台 Yaw
     Param(0x0101, "GIMBAL_YAW_ANGLE_KP", G, "yaw", "角度环", "Kp", "dps/deg", 0, 40, 0.5, 2,
-          desc="角度误差（°）→ 目标角速度（°/s）。车上 12 起步快、超调大，8 超调小"),
+          desc="角度误差（°）→ 目标角速度（°/s）"),
     Param(0x0102, "GIMBAL_YAW_ANGLE_KI", G, "yaw", "角度环", "Ki", "dps/(deg·s)", 0, 10, 0.05, 3),
     Param(0x0103, "GIMBAL_YAW_ANGLE_KD", G, "yaw", "角度环", "Kd", "dps·s/deg", 0, 5, 0.01, 3,
           desc="对测量值微分"),
     Param(0x0104, "GIMBAL_YAW_SPEED_KP", G, "yaw", "速度环", "Kp", "A/dps", 0, 0.1, 0.001, 4,
-          desc="角速度误差（°/s）→ 电流（A）。模式 2 下被炮头和电机之间软连接的共振（约 6~7 Hz）限住"),
+          desc="角速度误差（°/s）→ 电流（A）。IMU 模式下 0.022（角度环 12、Ki 0.18）停稳时高频自激"),
     Param(0x0105, "GIMBAL_YAW_SPEED_KI", G, "yaw", "速度环", "Ki", "A/(dps·s)", 0, 2, 0.01, 3,
-          desc="PID 存的是误差积分，改 Ki 时车端要按比例缩放积分，I 项才不跳"),
-    Param(0x0106, "GIMBAL_YAW_SPEED_KD", G, "yaw", "速度环", "Kd", "A·s/dps", 0, 0.01, 0.0002, 4),
+          desc="改 Ki 时车端把积分按比例缩放，I 项（电流）不跳"),
+    Param(0x0106, "GIMBAL_YAW_SPEED_KD", G, "yaw", "速度环", "Kd", "A·s/dps", 0, 0.01, 0.0002, 4,
+          desc="编码器模式下转速一格 5.7°/s，加 Kd 每跳一格出一个尖峰"),
     Param(0x0107, "GIMBAL_YAW_INERTIA_KGM2", G, "yaw", "前馈", "转动惯量 J", "kg·m²", 0, 0.15, 0.001, 4,
-          desc="加速度前馈：电流 = J × 斜坡角加速度 / Kt（0.67 N·m/A），0 为不加。车上估 0.019~0.023"),
+          desc="加速度前馈：电流 = J × 斜坡角加速度 / Kt（0.81 N·m/A），0 为不加"),
     Param(0x0108, "GIMBAL_YAW_FRICTION_FF", G, "yaw", "前馈", "库仑摩擦", "A", 0, 0.5, 0.01, 3,
           desc="按电机相对底盘的转速，在 ±过渡带内线性过渡。按实测摩擦的 80% 左右给，补过头低速会来回找"),
     Param(0x0109, "GIMBAL_YAW_VISCOUS_FF", G, "yaw", "前馈", "粘滞摩擦", "A/dps", 0, 0.02, 0.0005, 4),
     Param(0x010A, "GIMBAL_YAW_FRICTION_BAND_DPS", G, "yaw", "前馈", "摩擦过渡带", "dps", 1, 50, 1, 1,
-          desc="静止时 RS05 转速读数约 ±2.5°/s 噪声，带太窄电流会来回跳"),
+          desc="电机转速一格 5.7°/s，带太窄电流会来回跳"),
     Param(0x010B, "GIMBAL_YAW_ZERO_RAD", G, "yaw", "标定", "中值", "rad", -3.1416, 3.1416, 0.001, 4, CALIB,
-          desc="枪口朝车头时 RS05 的位置读数"),
+          desc="枪口朝车头时电机的角度读数。底盘板也用这个宏，写回 config.h 后两块板都要重烧"),
     Param(0x010C, "GIMBAL_YAW_MIN_DEG", G, "yaw", "标定", "软限位下限", "deg", -180, 0, 1, 1, CALIB,
           desc="−180 / 180 为 360° 不限位"),
     Param(0x010D, "GIMBAL_YAW_MAX_DEG", G, "yaw", "标定", "软限位上限", "deg", 0, 180, 1, 1, CALIB,
           desc="−180 / 180 为 360° 不限位"),
 
-    # 云台 Pitch（RS05 ID 2）
+    # 云台 Pitch。两个模式的反馈都是电机编码器
     Param(0x0201, "GIMBAL_PITCH_ANGLE_KP", G, "pitch", "角度环", "Kp", "dps/deg", 0, 30, 0.5, 2),
     Param(0x0202, "GIMBAL_PITCH_ANGLE_KI", G, "pitch", "角度环", "Ki", "dps/(deg·s)", 0, 10, 0.05, 3),
     Param(0x0203, "GIMBAL_PITCH_ANGLE_KD", G, "pitch", "角度环", "Kd", "dps·s/deg", 0, 5, 0.01, 3),
     Param(0x0204, "GIMBAL_PITCH_SPEED_KP", G, "pitch", "速度环", "Kp", "A/dps", 0, 0.08, 0.0005, 4,
-          desc="模式 2 的反馈在炮管上，四连杆间隙让速度环到 0.013 就振"),
-    Param(0x0205, "GIMBAL_PITCH_SPEED_KI", G, "pitch", "速度环", "Ki", "A/(dps·s)", 0, 1.5, 0.01, 3),
-    Param(0x0206, "GIMBAL_PITCH_SPEED_KD", G, "pitch", "速度环", "Kd", "A·s/dps", 0, 0.01, 0.0002, 4),
+          desc="角速度误差（°/s）→ 电流（A）。电机转速一格 5.7°/s，跳一格电流就跳 Kp × 5.7"),
+    Param(0x0205, "GIMBAL_PITCH_SPEED_KI", G, "pitch", "速度环", "Ki", "A/(dps·s)", 0, 1.5, 0.01, 3,
+          desc="pitch 静摩擦大（动摩擦约 0.33 A），太小会差一点停住不动"),
+    Param(0x0206, "GIMBAL_PITCH_SPEED_KD", G, "pitch", "速度环", "Kd", "A·s/dps", 0, 0.01, 0.0002, 4,
+          desc="转速一格 5.7°/s，加 Kd 每跳一格出一个尖峰"),
     Param(0x0207, "GIMBAL_PITCH_GRAVITY_FF", G, "pitch", "前馈", "重力前馈", "A", -1.5, 1.5, 0.01, 3,
-          desc="水平时抵消重力的电流，按 cos(pitch) 缩放。拟合值 0.40，−8° 附近有台阶"),
+          desc="水平时抵消重力的电流，按 cos(pitch) 缩放。匀速扫出来 0.43"),
+    Param(0x020C, "GIMBAL_PITCH_FRICTION_FF", G, "pitch", "前馈", "库仑摩擦", "A", 0, 0.5, 0.01, 3,
+          desc="按斜坡速度的方向给，斜坡停了就没有；过渡带内线性过渡。实测动摩擦约 0.33 A，按保守比例给"),
+    Param(0x020D, "GIMBAL_PITCH_FRICTION_BAND_DPS", G, "pitch", "前馈", "摩擦过渡带", "dps", 1, 200, 1, 1,
+          desc="斜坡速度到这么快时摩擦前馈给满"),
     Param(0x0208, "GIMBAL_PITCH_INERTIA_KGM2", G, "pitch", "前馈", "转动惯量 J", "kg·m²", 0, 0.1, 0.001, 4,
-          desc="还没量；J = Kt × 电流 / 角加速度（先扣掉重力、摩擦）"),
+          desc="阶跃估出来约 0.009。没有摩擦前馈时加它，往下的阶跃会停在离目标 0.85° 处"),
     Param(0x0209, "GIMBAL_PITCH_ZERO_RAD", G, "pitch", "标定", "中值", "rad", -3.1416, 3.1416, 0.001, 4, CALIB,
-          desc="炮管水平时 RS05 的位置读数"),
+          desc="炮管水平时电机的角度读数"),
     Param(0x020A, "GIMBAL_PITCH_MIN_DEG", G, "pitch", "标定", "软限位下限", "deg", -60, 0, 0.5, 1, CALIB,
-          desc="机械最下 −34.9°"),
+          desc="机械最下约 −17.0°，留了约 3°"),
     Param(0x020B, "GIMBAL_PITCH_MAX_DEG", G, "pitch", "标定", "软限位上限", "deg", 0, 60, 0.5, 1, CALIB,
-          desc="机械最上 +31.5°"),
+          desc="机械最上约 +5.7°，留了约 3°"),
 
     # 云台共用、IMU 恒温
     Param(0x0301, "GIMBAL_CURRENT_LIMIT", G, "gimbal", "云台共用", "电流限幅", "A", 0.2, 5.5, 0.1, 2, SAFETY,
-          desc="RS05 额定 2.4 A、峰值 11 A；同时是速度环的积分限幅"),
+          desc="PID 加前馈的总电流，两个轴共用；同时是速度环的积分限幅。约 0.81 N·m/A"),
     Param(0x0302, "GIMBAL_SPEED_LIMIT_DPS", G, "gimbal", "云台共用", "角速度限幅", "dps", 30, 720, 10, 0,
-          desc="角度环输出加速度前馈后的上限"),
+          desc="角度环输出加速度前馈以后的上限，两个轴共用"),
     Param(0x0303, "GIMBAL_RAMP_DEG_PER_MS", G, "gimbal", "云台共用", "斜坡最大速度", "deg/ms", 0.01, 1, 0.01, 3,
           desc="每个 1 ms 周期最多走多少度，×1000 即 °/s"),
     Param(0x0304, "GIMBAL_RAMP_ACCEL_DPS2", G, "gimbal", "云台共用", "斜坡最大加速度", "deg/s²", 100, 5000, 50, 0,
-          desc="取电机在电流限幅下能做到的一半左右（yaw −1 A 刹车约 1700~2000°/s²）"),
+          desc="要的电流约 J × 加速度 / Kt，要比电流限幅小，留出摩擦和速度环的余量"),
     Param(0x0305, "GIMBAL_SPEED_FF_RATIO", G, "gimbal", "云台共用", "速度前馈系数", "", 0, 1.5, 0.05, 2,
           desc="斜坡速度乘它加到速度环目标上；1 为完整前馈，0 为关闭"),
     Param(0x0601, "INS_TEMP_TARGET_C", I, "gimbal", "BMI088 恒温", "目标温度", "℃", 25, 55, 0.5, 1,
@@ -166,15 +175,15 @@ PARAMS: List[Param] = [
 
 PARAMS_BY_ID: Dict[int, Param] = {p.pid: p for p in PARAMS}
 
-# 波形组：车端按组回传 8 个通道。通道 0 是指令、通道 1 是实际值（和车载 ESP32 演示模式一致），
-# 其余按下表；STM32 端要照这个顺序填。单位相同的通道在示波器里画在同一栏。
+# 波形组：车端按组回传 8 个通道，顺序照下表（组 0、1 和 gimbal.h 的 Gimbal_GetWave 一致；其余几组车上还没接）。
+# 通道 0 是指令、通道 1 是实际值。单位相同的通道在示波器里画在同一栏。
 WAVE_GROUPS: List[dict] = [
     {"id": 0, "name": "云台 Yaw", "ch": [
         ["指令角", "deg"], ["实际角", "deg"], ["斜坡目标角", "deg"], ["目标角速度", "dps"],
-        ["实际角速度", "dps"], ["输出电流", "A"], ["加速度前馈", "A"], ["摩擦前馈", "A"]]},
+        ["实际角速度", "dps"], ["输出电流", "A"], ["前馈合计", "A"], ["速度环 I 项", "A"]]},
     {"id": 1, "name": "云台 Pitch", "ch": [
         ["指令角", "deg"], ["实际角", "deg"], ["斜坡目标角", "deg"], ["目标角速度", "dps"],
-        ["实际角速度", "dps"], ["输出电流", "A"], ["重力前馈", "A"], ["编码器角", "deg"]]},
+        ["实际角速度", "dps"], ["输出电流", "A"], ["前馈合计", "A"], ["速度环 I 项", "A"]]},
     {"id": 2, "name": "底盘", "ch": [
         ["目标轮速", "rpm"], ["前左 FL", "rpm"], ["前右 FR", "rpm"], ["后右 BR", "rpm"],
         ["后左 BL", "rpm"], ["FL 电流", "raw"], ["FR 电流", "raw"], ["底盘 wz", "dps"]]},
@@ -187,12 +196,13 @@ WAVE_GROUPS: List[dict] = [
 ]
 
 # 激励对象：发激励时切到对应波形组；cmd / act / ramp / cur 是分析响应用的通道号，
-# band 是“稳定”的最小绝对误差带，limit 是电流限幅参数（算顶限幅占比）
+# band 是“稳定”的最小绝对误差带，limit 是电流限幅参数（算顶限幅占比），
+# limits 是软限位的参数（发之前查会不会走出去；指令和软限位同一个坐标系的轴才写）
 EXCITE_AXES: List[dict] = [
     {"id": 0, "name": "云台 Yaw", "unit": "deg", "group": 0, "cmd": 0, "act": 1, "ramp": 2, "cur": 5,
-     "rate": 4, "limit": 0x0301, "band": 0.1, "amps": [2, 5, 10, 30], "amp": 10},
+     "limit": 0x0301, "band": 0.1, "amps": [2, 5, 10, 30], "amp": 10},
     {"id": 1, "name": "云台 Pitch", "unit": "deg", "group": 1, "cmd": 0, "act": 1, "ramp": 2, "cur": 5,
-     "rate": 4, "limit": 0x0301, "band": 0.1, "amps": [2, 5, 10], "amp": 5},
+     "limits": [0x020A, 0x020B], "limit": 0x0301, "band": 0.1, "amps": [1, 2, 5], "amp": 2},
     {"id": 2, "name": "底盘轮速", "unit": "rpm", "group": 2, "cmd": 0, "act": 1, "cur": 5,
      "limit": 0x0404, "band": 20, "amps": [500, 1000, 3000], "amp": 1000},
     {"id": 3, "name": "摩擦轮", "unit": "rpm", "group": 3, "cmd": 0, "act": 1, "cur": 6,

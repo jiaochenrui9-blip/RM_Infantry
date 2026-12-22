@@ -57,7 +57,7 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
         robot_cmd_status_tick = now_tick;
     }
 
-    /* 上一次还没发完就丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
+    /* 发送缓冲攒满时会丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
     if (len > 0U)
     {
         (void)PcLink_DMA_Send(buf, len);

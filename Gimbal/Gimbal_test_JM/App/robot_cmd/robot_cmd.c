@@ -26,8 +26,9 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
 
     if (PcLink_TakeHeartbeat(&timestamp) != 0U)
     {
+        /* 看云台实际在不在闭环，不看 mode：调参时没有控制帧，mode 是无力，云台却可能在闭环（App/tuner） */
         PcLink_Heartbeat_t hb = {timestamp, PC_LINK_SRC_CAR,
-                                 (mode != PC_LINK_MODE_RELAX) ? PC_LINK_STATE_NORMAL : PC_LINK_STATE_RELAX};
+                                 (gimbal_fb->mode != GIMBAL_MODE_RELAX) ? PC_LINK_STATE_NORMAL : PC_LINK_STATE_RELAX};
         len = (uint16_t)(len + PcLink_Pack(&buf[len], (uint16_t)(sizeof(buf) - len), PC_LINK_CMD_HEARTBEAT, &hb, sizeof(hb)));
     }
 
@@ -57,7 +58,7 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
         robot_cmd_status_tick = now_tick;
     }
 
-    /* 上一次还没发完就丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
+    /* 发送缓冲攒满时会丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
     if (len > 0U)
     {
         (void)PcLink_DMA_Send(buf, len);

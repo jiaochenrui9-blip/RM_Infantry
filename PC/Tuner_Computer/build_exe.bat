@@ -7,9 +7,9 @@ rem 界面文件打进 tuner\web；4 个 config 头打一份快照进 config\，
 python -m PyInstaller --noconfirm --onefile --windowed --name "RM-Tuner" --clean ^
   --icon "tuner\web\favicon.ico" ^
   --add-data "tuner\web;tuner\web" ^
-  --add-data "%ROOT%\Gimbal\Gimbal_test_RS05\App\gimbal\gimbal_config.h;config" ^
-  --add-data "%ROOT%\Gimbal\Gimbal_test_RS05\App\shoot\shoot_config.h;config" ^
-  --add-data "%ROOT%\Gimbal\Gimbal_test_RS05\App\ins\ins_config.h;config" ^
+  --add-data "%ROOT%\Gimbal\Gimbal_test_JM\App\gimbal\gimbal_config.h;config" ^
+  --add-data "%ROOT%\Gimbal\Gimbal_test_JM\App\shoot\shoot_config.h;config" ^
+  --add-data "%ROOT%\Gimbal\Gimbal_test_JM\App\ins\ins_config.h;config" ^
   --add-data "%ROOT%\Chassis\Chassis_3508\App\chassis_config.h;config" ^
   main.py
 if %ERRORLEVEL% NEQ 0 (

@@ -26,21 +26,24 @@
     </div>
     <div class="status">
       <span class="pill" id="st-bridge" title="发射端 ESP32：每 200 ms 报一次链路状态"><i></i><span>发射端</span></span>
-      <span class="pill" id="st-peer" title="车载端 ESP32：发射端最近 600 ms 收到过它的数据"><i></i><span>车载端</span></span>
-      <span class="pill" id="st-car" title="主控：最近 1 s 收到过波形、参数值或应答"><i></i><span>主控</span></span>
+      <span class="pill" id="st-peer" title="车载端 ESP32：发射端最近 500 ms 收到过它的数据"><i></i><span>车载端</span></span>
+      <span class="pill" id="st-car" title="主控：最近 1 s 回过心跳、状态、波形或应答"><i></i><span>主控</span></span>
       <span class="stat narrow-hide" title="发射端收到车载端数据的信号强度"><small>RSSI</small><b id="st-rssi">—</b></span>
       <span class="stat narrow-hide" title="心跳往返时间"><small>RTT</small><b id="st-rtt">—</b></span>
-      <span class="stat" title="每秒收到的波形帧"><small>波形</small><b id="st-wave">—</b></span>
-      <span class="stat" id="st-loss-wrap" title="按车端时间戳算的丢帧率（最近 2 s）"><small>丢帧</small><b id="st-loss">—</b></span>
+      <span class="stat" title="每秒收到的波形采样点"><small>波形</small><b id="st-wave">—</b></span>
+      <span class="stat" id="st-loss-wrap"><small>丢帧</small><b id="st-loss">—</b></span>
     </div>
     <div class="grow"></div>
+    <div class="arm" title="调参时云台的使能。编码器：目标角相对底盘；IMU：yaw 对地，pitch 还是编码器。&#10;使能后停在当前角上，激励加在这个角上；底盘、发射一直无力。&#10;急停、关窗口或刷新页面、心跳断 0.5 s、电机掉线、IMU 失效、RM-Link 来了控制帧，都会退回无力，要重新点。">
+      <span>云台</span><div class="seg" id="mode"></div>
+    </div>
     <label class="switch" title="斜坡走完 100 ms 后，300 ms 里 60% 以上时间电流顶限幅，或 800 ms 里转速换向 5 次以上，自动急停（只看云台）">
       <input type="checkbox" id="guard" checked><span class="track-sw"></span><span>振荡保护</span>
     </label>
     <button class="icon-btn" id="theme" title="切换深色 / 浅色">
       <svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13z" class="fill"/><circle cx="8" cy="8" r="6.5"/></svg>
     </button>
-    <button class="btn danger" id="estop" title="车端置无力并锁住（Esc 随时可按）">急停<kbd>Esc</kbd></button>
+    <button class="btn danger" id="estop" title="车端置无力并锁住（Esc 随时可按）。解除以后还是无力，要重新使能">急停<kbd>Esc</kbd></button>
   </header>
 
   <main class="layout">

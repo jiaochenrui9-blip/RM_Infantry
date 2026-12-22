@@ -1,9 +1,9 @@
 /*
  * rm_tuner_protocol.h —— RM-Tuner 无线调参协议（C/C++ 单头文件实现）
  *
- * 适用平台：经典 ESP32 (Arduino / ESP-IDF)、STM32F4、PC 端测试。
- * 与控制上位机 RM-Link 分开放、独立信道（默认信道 6），帧格式同构；命令码和 RM-Link 合成一张表
- * （见 ESP-NOW/notes.md），0x0001 心跳、0x0002 急停、0x0202 链路状态两边共用。
+ * 适用平台：经典 ESP32 (Arduino / ESP-IDF)、PC 端测试。STM32 用的是 Shared/Link/pc_link.h，布局逐字节一样。
+ * 帧格式和控制上位机 RM-Link 相同；命令码和 RM-Link 合成一张表（见 Wireless/ESP-NOW/notes.md），
+ * 0x0001 心跳、0x0002 急停、0x0201 车状态、0x0202 链路状态两边共用。
  *
  * 帧结构（小端）：
  *   SOF(1)=0xA5 | data_len(2) | seq(1) | CRC8(1) | cmd_id(2) | data(n) | CRC16(2)
@@ -36,14 +36,16 @@ enum
 {
     RMT_CMD_HEARTBEAT   = 0x0001U,  /* PC <-> Car：心跳回显测 RTT */
     RMT_CMD_ESTOP       = 0x0002U,  /* PC -> Car：急停 / 解除（和 RM-Link 共用这个命令码和布局） */
+    RMT_CMD_CAR_STATUS  = 0x0201U,  /* Car -> PC：车状态（和 RM-Link 共用），调参只看其中的急停位 */
     RMT_CMD_LINK_STATUS = 0x0202U,  /* Bridge -> PC：ESP-NOW 链路状态（5 Hz） */
     RMT_CMD_PARAM_SET   = 0x0401U,  /* PC -> Car：写入单个浮点参数 */
     RMT_CMD_PARAM_GET   = 0x0402U,  /* PC -> Car：读取单个或全部参数（0xFFFF 为全部） */
     RMT_CMD_PARAM_VALUE = 0x0403U,  /* Car -> PC：上报单个参数值 */
-    RMT_CMD_WAVE_DATA   = 0x0404U,  /* Car -> PC：多通道实时波形数据 */
+    RMT_CMD_WAVE_DATA   = 0x0404U,  /* Car -> PC：多通道实时波形，一帧一个采样 */
     RMT_CMD_STEP_TEST   = 0x0405U,  /* PC -> Car：阶跃 / 正弦激励测试指令 */
-    RMT_CMD_SYS_CTRL    = 0x0406U,  /* PC -> Car：系统控制（保存/恢复默认/波形开关） */
-    RMT_CMD_ACK         = 0x0407U   /* Car -> PC：通用应答 */
+    RMT_CMD_SYS_CTRL    = 0x0406U,  /* PC -> Car：系统控制（波形开关/恢复默认/云台使能） */
+    RMT_CMD_ACK         = 0x0407U,  /* Car -> PC：通用应答 */
+    RMT_CMD_WAVE_BATCH  = 0x0408U   /* Car -> PC：多通道实时波形，一帧几个采样 */
 };
 
 /* ==================== 特殊参数 ID 与状态码 ==================== */
@@ -64,8 +66,9 @@ enum
     RMT_SYS_WAVE_STOP      = 0U,    /* 停止发送波形 */
     RMT_SYS_WAVE_START     = 1U,    /* 开始发送波形 */
     RMT_SYS_RESET_DEFAULT  = 2U,    /* 恢复默认参数 */
-    RMT_SYS_SAVE_FLASH     = 3U     /* 保存参数到 Flash（若车端支持） */
-    /* 4 原来是急停，改用 RMT_CMD_ESTOP，不要再用 */
+    RMT_SYS_SAVE_FLASH     = 3U,    /* 保存参数到 Flash（若车端支持） */
+    /* 4 作废，急停用 RMT_CMD_ESTOP */
+    RMT_SYS_GIMBAL_MODE    = 5U     /* 调参时云台的使能，arg：0 无力，1 编码器模式，2 IMU 模式 */
 };
 
 /* 激励波形类型（RMT_CMD_STEP_TEST） */
@@ -80,7 +83,7 @@ enum
 /* ==================== 参数 ID 表（按整车模块分组） ==================== */
 enum
 {
-    /* 0x01xx：云台 Yaw（RS05 ID=1） */
+    /* 0x01xx：云台 Yaw */
     RMT_P_YAW_ANG_KP        = 0x0101U,
     RMT_P_YAW_ANG_KI        = 0x0102U,
     RMT_P_YAW_ANG_KD        = 0x0103U,
@@ -95,7 +98,7 @@ enum
     RMT_P_YAW_MIN_DEG       = 0x010CU,
     RMT_P_YAW_MAX_DEG       = 0x010DU,
 
-    /* 0x02xx：云台 Pitch（RS05 ID=2） */
+    /* 0x02xx：云台 Pitch */
     RMT_P_PITCH_ANG_KP      = 0x0201U,
     RMT_P_PITCH_ANG_KI      = 0x0202U,
     RMT_P_PITCH_ANG_KD      = 0x0203U,
@@ -107,6 +110,8 @@ enum
     RMT_P_PITCH_ZERO_RAD    = 0x0209U,
     RMT_P_PITCH_MIN_DEG     = 0x020AU,
     RMT_P_PITCH_MAX_DEG     = 0x020BU,
+    RMT_P_PITCH_FRIC_FF     = 0x020CU,
+    RMT_P_PITCH_FRIC_BAND   = 0x020DU,
 
     /* 0x03xx：云台共用参数 */
     RMT_P_GIMBAL_CUR_LIM    = 0x0301U,
@@ -169,7 +174,7 @@ typedef struct
 /* 0x0002 急停帧（2 B） */
 typedef struct
 {
-    uint8_t  active;        /* 1=进入急停（无力并锁住），0=解除（目标从当前位置开始） */
+    uint8_t  active;        /* 1=进入急停（无力并锁住），0=解除（解除后仍无力，要重新使能） */
     uint8_t  reason;        /* 0=手动（RM-Tuner 只发 0），1=失焦，2=链路丢失，3=其他 */
 } rmt_estop_t;
 
@@ -216,6 +221,16 @@ typedef struct
     float    ch[RMT_WAVE_MAX_CH]; /* 最多 8 通道浮点数据 */
 } rmt_wave_data_t;
 
+/* 0x0408 一帧几个采样的波形帧头（8 B），后面是 float ch[sample_count][ch_count] */
+typedef struct
+{
+    uint32_t first_ms;      /* 第一个采样的车端时间戳 (ms) */
+    uint8_t  group_id;      /* 同 rmt_wave_data_t */
+    uint8_t  ch_count;      /* 每个采样几个通道（1..8） */
+    uint8_t  sample_count;  /* 这一帧几个采样 */
+    uint8_t  period_ms;     /* 相邻两个采样隔多久 */
+} rmt_wave_batch_t;
+
 /* 0x0405 阶跃 / 激励测试指令（14 B） */
 typedef struct
 {
@@ -250,6 +265,7 @@ typedef char rmt_chk_ls[(sizeof(rmt_link_status_t) == 12) ? 1 : -1];
 typedef char rmt_chk_ps[(sizeof(rmt_param_set_t) == 6) ? 1 : -1];
 typedef char rmt_chk_pg[(sizeof(rmt_param_get_t) == 2) ? 1 : -1];
 typedef char rmt_chk_pv[(sizeof(rmt_param_value_t) == 7) ? 1 : -1];
+typedef char rmt_chk_wb[(sizeof(rmt_wave_batch_t) == 8) ? 1 : -1];
 typedef char rmt_chk_st[(sizeof(rmt_step_test_t) == 14) ? 1 : -1];
 typedef char rmt_chk_sc[(sizeof(rmt_sys_ctrl_t) == 2) ? 1 : -1];
 typedef char rmt_chk_ak[(sizeof(rmt_ack_t) == 4) ? 1 : -1];

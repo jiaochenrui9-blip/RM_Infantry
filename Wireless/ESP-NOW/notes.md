@@ -31,7 +31,7 @@
 1. 先跑通：两边写死对端 MAC（menuconfig 里填），单播透传，串口帧 v2 + route 转发，桥端 LINK_STATUS，各级心跳。不接 STM32，用 PC 回环看 RSSI、丢包、往返时间。（2026-11-28 写好，和这里不一样的：MAC 不写死，用 demo 的广播自动配对；帧不加 route；两个上位机只认 C 板回的心跳算往返时间，不接 C 板时只看得到 LINK_STATUS 和车端日志。见最后一节）
 2. 实测空口速率：1 Mbps 和 802.11g 6 / 12 / 24 Mbps 下每秒能发多少包、丢包率、距离，再决定波形要不要一包多个采样（草案是 8 通道 × 5 采样 = 160 B，每秒 200 包）。
 3. 接 C 板：ROBOT_CMD + 失控保护 + 急停。
-4. 接调参：PARAM_SET / VALUE / ACK，再按第 2 步的结果定波形帧。
+4. 接调参：PARAM_SET / VALUE / ACK，再按第 2 步的结果定波形帧。（2026-12-22 写好，没等第 2 步：波形先按 1 Mbps 估着定成一帧 5 个采样，见最后一节）
 5. 接 F405（要先在 `.ioc` 里开一路 UART，确认第二版网表有没有引出）。
 - 暂时不做、等用到再说：BOOT 键配对和 LMK 加密、NODE_INFO 版本握手、原始键鼠 RC_INPUT、发送优先级队列和聚合、RM-Link 原来的 MAX_SPEED 这类操作手参数。
 - 去掉：车端 ESP32 断链后主动往 UART 发急停帧——C 板自己 100 ms 超时已经会进 RELAX，这一条只是重复。
@@ -59,18 +59,19 @@
 
 | cmd | 名称 | 方向 | 长度 | 来源 | 处理 |
 |---|---|---|---|---|---|
-| 0x0001 | HEARTBEAT | PC ⇄ 车 | 6 | 两边一样 | 保留。C 板回的 state：0 在控制中、2 无力（急停、没控制帧、没使能都算）；1 不发（RM-Tuner 显示成“演示”，只有离线仿真车会发） |
+| 0x0001 | HEARTBEAT | PC ⇄ 车 | 6 | 两边一样 | 保留。C 板回的 state：0 云台在闭环、2 无力（Gimbal_test_JM 看云台的实际模式，调参时没有控制帧也可能是 0；另外两个云台工程按控制帧的 mode 报）；1 不发（RM-Tuner 显示成“演示”，只有早先那份 Arduino 车载固件的演示模式会发） |
 | 0x0002 | ESTOP | PC → 车 | 2 | RM-Link | 保留，作为唯一的急停：`active` 1 进 0 解。C 板用 0x0407 应答，RM-Link v1.1 按 seq 认（12-21） |
 | 0x0102 | ROBOT_CMD | PC → 车 | 16 | RM-Link | 沿用 RM-Link 的 CHASSIS_CMD 布局（C 板里叫 ROBOT）：mode 0~4、yaw 对地绝对角、pitch 和 CAR_STATUS 回的同一种角；字段说明见 `PC/Upper_Computer/docs/PROTOCOL.md` |
-| 0x0201 | CAR_STATUS | 车 → PC | 20 | RM-Link | 沿用 RM-Link 的布局，C 板只填 mode、flags、heading、云台两个角、err_code bit0，其余 0 |
+| 0x0201 | CAR_STATUS | 车 → PC | 20 | RM-Link | 沿用 RM-Link 的布局，C 板只填 mode、flags、heading、云台两个角、err_code bit0，其余 0。RM-Tuner 也收，只看急停位 |
 | 0x0202 | LINK_STATUS | 桥端 → PC | 12 | 两边一样 | 保留，桥端 ESP32 自己生成 |
-| 0x0401 | PARAM_SET | PC → 车 | 6 | RM-Tuner | 保留（u16 id + float） |
-| 0x0402 | PARAM_GET | PC → 车 | 2 | RM-Tuner | 保留 |
+| 0x0401 | PARAM_SET | PC → 车 | 6 | RM-Tuner | 保留（u16 id + float）。C 板只回 PARAM_VALUE，不另回 ACK |
+| 0x0402 | PARAM_GET | PC → 车 | 2 | RM-Tuner | 保留。0xFFFF 读全部：C 板每 5 ms 回一个，发完回 ACK |
 | 0x0403 | PARAM_VALUE | 车 → PC | 7 | RM-Tuner | 保留 |
-| 0x0404 | WAVE_DATA | 车 → PC | 6 + 4n | RM-Tuner | 保留；一包多采样等第 2 步实测 |
+| 0x0404 | WAVE_DATA | 车 → PC | 6 + 4n | RM-Tuner | 一帧一个采样，上位机还认，C 板不发，改发 0x0408 |
 | 0x0405 | STEP_TEST | PC → 车 | 14 | RM-Tuner | 保留 |
-| 0x0406 | SYS_CTRL | PC → 车 | 2 | RM-Tuner | 保留，去掉 action 4 EMERGENCY_STOP，急停改发 0x0002（2026-11-28 RM-Tuner 已改，见 PC/Tuner_Computer/notes.md；注意原来 arg 是 0 进 1 解，ESTOP 的 active 是 1 进 0 解） |
+| 0x0406 | SYS_CTRL | PC → 车 | 2 | RM-Tuner | 保留，12-22 加 action 5 调参时云台的使能（arg 0 无力、1 编码器、2 IMU）；去掉 action 4 EMERGENCY_STOP，急停改发 0x0002（2026-11-28 RM-Tuner 已改，见 PC/Tuner_Computer/notes.md；注意原来 arg 是 0 进 1 解，ESTOP 的 active 是 1 进 0 解） |
 | 0x0407 | ACK | 车 → PC | 4 | RM-Tuner | 唯一的应答；result 0~4 包含 RM-Link 的 0~2 |
+| 0x0408 | WAVE_BATCH | 车 → PC | 8 + 160 | RM-Tuner | 12-22 加：一帧 5 个采样 × 8 通道，隔 2 ms 一个，整帧 177 B，每秒 100 帧。布局见 `PC/Tuner_Computer/README.md` |
 
 删掉：`0x0101` RC_INPUT（暂不做）、`0x0301` PARAM_SET（i32，MAX_SPEED 这类参数暂不做）、`0x0302` ACK（并进 0x0407）。
 
@@ -166,3 +167,37 @@
 - 工程从 `C:\Project\RM_Infantry\ESP-NOW` 迁到 `C:\Project\RM_Infantry\Wireless\ESP-NOW` 后，`build/CMakeCache.txt` 残留旧路径导致 `idf.py` 拒绝编译和烧录；同时 `.vscode/settings.json` 中的 `idf.port` 仍为 `COM19`、`clangd.arguments` 仍指向旧 `build` 目录。
 - 已更新 `.vscode/settings.json`：`idf.port` 改为当前 CH340 所在端口 `COM11`（`esptool` 只读握手正常，芯片 `ESP32-D0WD-V3 rev3.1`，MAC `e0:8c:fe:59:1b:d0`），`--compile-commands-dir` 改为 `c:\Project\RM_Infantry\Wireless\ESP-NOW\build`。
 - 已执行 `idf.py fullclean` 并完成新路径下的全量编译（当前 `LINK_IS_BRIDGE 1` 桥端，`ESP-NOW.bin` 为 `0xbab10` / 764688 B）；本次未执行烧录。烧录前按目标板确认 `main/link_config.h` 中的 `LINK_IS_BRIDGE`，换 USB 口时需重新确认端口号。
+
+## 2026-12-22 调参也走这一对板子（两块 ESP32 的代码没改；上板通了，但车端信号弱、丢帧，原因没定）
+
+- C 板（`Gimbal_test_JM` 的 `App/tuner`）和 RM-Tuner 都写好了，电脑上对打过。两块 ESP32 只按帧转发，cmd 不看，新加的 `0x0408` 照样过：data 168 B，没超 180 B 的上限。
+- 开着波形时车 → 桥每秒约 100 帧波形（177 B）、20 帧状态、10 帧心跳；连上那一下还有 31 个参数值，隔 5 ms 一个。桥 → 车每秒 10 帧心跳加零星几帧。
+- 空口占用只估过：1 Mbps 下一帧波形的包 182 B，加 MAC 头、前导、应答、退避约 2.7 ms，100 帧约 27%；别的加起来约 8%。所以上板先看 RM-Tuner 顶栏的丢帧率。车端日志里的发送失败也看一眼：`esp_now_send` 还是来一帧发一帧、没有排队，返回错误会记在里面。
+- 丢帧多的办法，按省事排：C 板 `tuner.c` 的 `TUNER_WAVE_PERIOD` 2 → 4（波形 250 Hz，占用减半，只重烧 C 板）；两块 ESP32 用 `esp_now_set_peer_rate_config` 提速率（第 2 步，要测距离）。
+- 一次只开一个上位机。RM-Link 的控制帧一到 C 板，调参就退出、波形停。
+
+### 上板：车端信号弱、丢帧多，原因没定
+
+波形 500 Hz，从 RM-Tuner 服务旁边录的，除了最后一行都是云台无力；桥端没换过、没重烧。两块板离多远、中间隔什么还没记：
+
+| 车端 | 时间（12-22） | 桥端看到的 RSSI（dBm） | 丢帧 | 断开 |
+|---|---|---|---|---|
+| 旧板（MAC 尾号 31:68） | 18:17 以后，两段各 60 s | 在 −60 稳十几秒，用 6~8 s 滑到 −91，0.3 s 内跳回，22~24 s 一轮 | 10% | 两次，各约 0.3 s |
+| 旧板，发射功率上限 8.5 dBm | 18:56，60 s | 照样滑下去再跳回，17~20 s 一轮 | 26% | 每轮 3~4 s |
+| 新板（de:20，同型号，不限功率） | 19:12，75 s | −68~−85，中位 −74 | 0.87% | 没有 |
+| 新板 | 19:15，60 s | 前 14 s −77，20 s 以后 −82~−85 | 16% | 没有 |
+| 新板，桥端拿近（距离没记） | 19:25，187 s | −56~−84，中位 −63 | 界面上最大 0.0% | 没有 |
+| 新板，桥端拿近 | 19:31 以后，使能着调了约十分钟 | 开头 5 s 录到 −57~−64，后来界面上看是 −63 | 界面上 0.0% | 没发现 |
+
+- 新板没有旧板那种周期性的滑落，但信号弱，几分钟里在 −74 和 −85 之间慢慢变，弱的时候往返 200~600 ms。只录 75 s 就当成换板解决了，是错的。
+- 已经排除的：
+  - 桥端越跑越差：用 RTS 把桥端复位，前后 RSSI −75 → −76，没变。
+  - 车端越跑越差：按车端 EN 复位，前后 RSSI 没有台阶，都在 −80 上下。
+  - 发射负载：停掉波形 40 s（车端每秒 135 包 → 30 包），RSSI 还是 −79~−83。
+  - 限发射功率：依据是 ESP-IDF 的 issue #19621（https://github.com/espressif/esp-idf/issues/19621 ，同样是 ESP32 rev3.1，信号慢慢掉再跳回，压到 8.5 dBm 就好，官方没回复原因），旧板上加 `esp_wifi_set_max_tx_power(34)` 试了没用，已撤掉。
+  - 空口带宽、串口：信号好的时候 500 Hz 丢 0~0.1%，串口校验错一直是 0。
+- 旧板断开的那几秒桥 → 车还是通的：跳回以后补到了断开期间采的波形，而 C 板 500 ms 没有电脑心跳就停波形，车端 500 ms 没听到桥端就不转发。新板这几段桥 → 车也几乎没有失败。电脑发给车的急停走的就是这个方向。
+- 桥端拿近就好用：信号从 −80 到 −63 左右，三分钟一帧没丢，往返中位 10 ms、最大 43 ms。要是当时在半米以内，−63 就偏弱，说明板子或天线本身弱，离远一点就不够。
+- 还没试的：换一块板当桥端，放在同一个位置比 RSSI；车端换一路 5 V；看模组是板载天线还是要外接天线的 IPEX 座。11-28 两块板并排放着，RSSI 也只有 −40~−44 和 −57~−58，比一般并排的 ESP32 弱不少，当时就没查。
+- 信号弱下去以后包反复重发，在车端排队，波形最多晚到 2.8 s，排不下就丢。这时候别使能云台：看到的波形是旧的，上位机的振荡保护也跟着晚。
+- 旧板上现在是限功率那版固件。它之前跑的是一份 12-20 编的串口排查版，每秒多打一行 `raw: total=… break=…`，源码不在仓库里。

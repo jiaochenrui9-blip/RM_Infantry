@@ -70,7 +70,7 @@
   - JM 的 CLEAR_FAULT 没做，出力时 C 板复位会闩锁，只能断电。
   - 发射 3000 / 1000 rpm 没验过。
   - 云台斜坡最快 100 °/s。
-  - RM-Tuner 现在只有急停和心跳能用。
+  - RM-Tuner 的调参帧 12-22 在 Gimbal_test_JM 接上了（`App/tuner`，在车上用过）。两个上位机一次只开一个；C 板一收到 RM-Link 的控制帧，调参就退出。
   - 详见 `Gimbal/Gimbal_test_JM/notes.md`。
 
 ## 2026-12-21 加手柄方案（墨将 彩虹2 PRO）

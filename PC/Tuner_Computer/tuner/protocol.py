@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-RM-Tuner 协议的 Python 实现，和 firmware/common/rm_tuner_protocol.h 逐字节一致（tests 里有对照检查）。
+RM-Tuner 协议的 Python 实现，和 C 板用的 Shared/Link/pc_link.h、firmware/common/rm_tuner_protocol.h 逐字节一致
+（tests 里有对照检查）。
 
 帧（小端）：SOF 0xA5 | data_len(2) | seq(1) | CRC8(1) | cmd_id(2) | data(n) | CRC16(2)，总长 n + 9。
 CRC 和裁判系统一样：CRC8 反射多项式 0x8C、初值 0xFF（校验前 4 字节）；
@@ -19,14 +20,16 @@ WAVE_MAX_CH = 8
 
 CMD_HEARTBEAT = 0x0001
 CMD_ESTOP = 0x0002
+CMD_CAR_STATUS = 0x0201
 CMD_LINK_STATUS = 0x0202
 CMD_PARAM_SET = 0x0401
 CMD_PARAM_GET = 0x0402
 CMD_PARAM_VALUE = 0x0403
-CMD_WAVE_DATA = 0x0404
+CMD_WAVE_DATA = 0x0404      # 一帧一个采样（车载 ESP32 的演示固件用）
 CMD_STEP_TEST = 0x0405
 CMD_SYS_CTRL = 0x0406
 CMD_ACK = 0x0407
+CMD_WAVE_BATCH = 0x0408     # 一帧几个采样（C 板用）
 
 PARAM_ID_ALL = 0xFFFF
 
@@ -47,7 +50,12 @@ SYS_WAVE_STOP = 0
 SYS_WAVE_START = 1
 SYS_RESET_DEFAULT = 2
 SYS_SAVE_FLASH = 3
-# SYS_CTRL 的 4 原来是急停，改用 CMD_ESTOP（和 RM-Link 同一个命令码、同一个布局）
+# SYS_CTRL 的 4 作废，急停用 CMD_ESTOP（和 RM-Link 同一个命令码、同一个布局）
+SYS_GIMBAL_MODE = 5         # 云台使能，arg 是下面的 MODE_*（同固件的 GimbalMode_e）
+
+MODE_RELAX = 0
+MODE_ENCODER = 1
+MODE_IMU = 2
 
 # ESTOP 的 active：1 进入急停（无力并锁住），0 解除；reason 只发 0（手动）
 ESTOP_ENTER = 1
@@ -67,13 +75,17 @@ STATE_NORMAL = 0
 STATE_DEMO = 1
 STATE_RELAX = 2
 
+CAR_FLAG_ESTOP = 1 << 4     # CAR_STATUS 的 flags：急停锁着
+
 HEARTBEAT = struct.Struct("<IBB")
 ESTOP = struct.Struct("<BB")
+CAR_STATUS = struct.Struct("<BBHhhhhhhHbB")     # 和 RM-Link 共用，这里只用第二个字段 flags
 LINK_STATUS = struct.Struct("<bBBBHHHH")
 PARAM_SET = struct.Struct("<Hf")
 PARAM_GET = struct.Struct("<H")
 PARAM_VALUE = struct.Struct("<HfB")
 WAVE_HEAD = struct.Struct("<IBB")
+WAVE_BATCH_HEAD = struct.Struct("<IBBBB")
 STEP_TEST = struct.Struct("<BBffI")
 SYS_CTRL = struct.Struct("<BB")
 ACK = struct.Struct("<HBB")
@@ -194,5 +206,27 @@ def encode_wave(ts_ms: int, group: int, values) -> bytes:
     return WAVE_HEAD.pack(ts_ms & 0xFFFFFFFF, group, cnt) + struct.pack(f"<{cnt}f", *values[:cnt])
 
 
+def decode_wave_batch(data: bytes) -> Optional[Tuple[int, int, int, List[Tuple[float, ...]]]]:
+    """-> (第一个采样的车端时间戳 ms, 波形组, 相邻采样隔几 ms, [每个采样的各通道值])"""
+    if len(data) < WAVE_BATCH_HEAD.size:
+        return None
+    first, group, channels, samples, period = WAVE_BATCH_HEAD.unpack_from(data)
+    size = channels * 4
+    if not 1 <= channels <= WAVE_MAX_CH or period == 0 or len(data) < WAVE_BATCH_HEAD.size + samples * size:
+        return None
+    return first, group, period, [struct.unpack_from(f"<{channels}f", data, WAVE_BATCH_HEAD.size + i * size)
+                                  for i in range(samples)]
+
+
+def encode_wave_batch(first_ms: int, group: int, period_ms: int, samples) -> bytes:
+    head = WAVE_BATCH_HEAD.pack(first_ms & 0xFFFFFFFF, group, len(samples[0]), len(samples), period_ms)
+    return head + b"".join(struct.pack(f"<{len(s)}f", *s) for s in samples)
+
+
 def decode(fmt: struct.Struct, data: bytes) -> Optional[tuple]:
     return fmt.unpack_from(data) if len(data) >= fmt.size else None
+
+
+def f32(v: float) -> float:
+    """v 存成单精度以后的值：参数在帧里、在车端都是单精度，拿来比较的数要先过它"""
+    return struct.unpack("<f", struct.pack("<f", v))[0]

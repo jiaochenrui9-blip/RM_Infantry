@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-RM-Tuner 上位机测试：协议和固件头文件对照、拆帧、config 头读写、链路重发、仿真车、本地服务。
-在 Tuner_Computer 目录或任意目录运行：python tests/test_tuner.py
+RM-Tuner 上位机测试：协议和 ESP32、RM-Link 的头文件对照、拆帧、config 头读写、链路、仿真车、本地服务。
+和 C 板真代码的对照在 test_firmware.py。在任意目录运行：python tests/test_tuner.py
 """
 
 import base64
@@ -21,7 +21,7 @@ sys.path.insert(0, ROOT)
 
 from tuner import params, protocol as P  # noqa: E402
 from tuner.link import Link  # noqa: E402
-from tuner.sim import Pid, SimCar, SimTransport  # noqa: E402
+from tuner.sim import GIMBAL_PARAMS, Pid, SimCar, SimTransport  # noqa: E402
 
 HEADER = os.path.join(ROOT, "firmware", "common", "rm_tuner_protocol.h")
 
@@ -29,6 +29,15 @@ HEADER = os.path.join(ROOT, "firmware", "common", "rm_tuner_protocol.h")
 def header_text() -> str:
     with open(HEADER, encoding="utf-8") as f:
         return f.read()
+
+
+def wait_until(cond, timeout=2.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.005)
+    return cond()
 
 
 def crc8_ref(data, c=0xFF):
@@ -63,6 +72,9 @@ class TestProtocol(unittest.TestCase):
             self.assertEqual(getattr(P, f"CMD_{name}"), value, name)
         ids = {int(v, 16) for v in re.findall(r"RMT_P_\w+\s*=\s*(0x[0-9A-Fa-f]+)U", text)}
         self.assertEqual(ids, {p.pid for p in params.PARAMS})
+        actions = {m[0]: int(m[1]) for m in re.findall(r"RMT_SYS_(\w+)\s*=\s*(\d+)U", text)}
+        for name, value in actions.items():
+            self.assertEqual(getattr(P, f"SYS_{name}"), value, name)
         sizes = dict(re.findall(r"sizeof\((rmt_\w+_t)\) == (\d+)", text))
         self.assertEqual(int(sizes["rmt_heartbeat_t"]), P.HEARTBEAT.size)
         self.assertEqual(int(sizes["rmt_estop_t"]), P.ESTOP.size)
@@ -70,12 +82,13 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(int(sizes["rmt_param_set_t"]), P.PARAM_SET.size)
         self.assertEqual(int(sizes["rmt_param_get_t"]), P.PARAM_GET.size)
         self.assertEqual(int(sizes["rmt_param_value_t"]), P.PARAM_VALUE.size)
+        self.assertEqual(int(sizes["rmt_wave_batch_t"]), P.WAVE_BATCH_HEAD.size)
         self.assertEqual(int(sizes["rmt_step_test_t"]), P.STEP_TEST.size)
         self.assertEqual(int(sizes["rmt_sys_ctrl_t"]), P.SYS_CTRL.size)
         self.assertEqual(int(sizes["rmt_ack_t"]), P.ACK.size)
 
     def test_shared_cmds_match_rm_link(self):
-        """心跳、急停、链路状态和 RM-Link 共用命令码和长度，两边的头文件要对得上"""
+        """心跳、急停、车状态、链路状态和 RM-Link 共用命令码和长度，两边的头文件要对得上"""
         path = os.path.join(os.path.dirname(ROOT), "Upper_Computer", "firmware", "common", "rm_link_protocol.h")
         if not os.path.exists(path):
             self.skipTest("没有 Upper_Computer")
@@ -86,8 +99,11 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(cmds["HEARTBEAT"], P.CMD_HEARTBEAT)
         self.assertEqual(cmds["ESTOP"], P.CMD_ESTOP)
         self.assertEqual(cmds["LINK_STATUS"], P.CMD_LINK_STATUS)
+        self.assertEqual(cmds["CAR_STATUS"], P.CMD_CAR_STATUS)
         self.assertEqual(int(sizes["rml_heartbeat_t"]), P.HEARTBEAT.size)
         self.assertEqual(int(sizes["rml_estop_t"]), P.ESTOP.size)
+        self.assertEqual(int(sizes["rml_car_status_t"]), P.CAR_STATUS.size)
+        self.assertEqual(1 << int(re.search(r"RML_FLAG_ESTOP\s+\(1u << (\d+)\)", text)[1]), P.CAR_FLAG_ESTOP)
         self.assertEqual(int(sizes["rml_link_status_t"]), P.LINK_STATUS.size)
 
     def test_crc_tables_match_bitwise(self):
@@ -117,6 +133,15 @@ class TestProtocol(unittest.TestCase):
         # 一次喂一大块：粘包
         got = P.StreamParser().feed(stream * 3)
         self.assertEqual(len(got), 6)
+
+    def test_wave_batch(self):
+        samples = [tuple(float(10 * i + c) for c in range(8)) for i in range(5)]
+        data = P.encode_wave_batch(0xFFFFFFFE, 1, 2, samples)
+        self.assertEqual(len(data), 168)
+        self.assertEqual(P.decode_wave_batch(data), (0xFFFFFFFE, 1, 2, samples))
+        self.assertIsNone(P.decode_wave_batch(data[:-1]))       # 少一个字节
+        self.assertIsNone(P.decode_wave_batch(data[:4]))
+        self.assertIsNone(P.decode_wave_batch(data[:5] + b"\x09" + data[6:]))     # 9 个通道
 
 
 class TestConfig(unittest.TestCase):
@@ -152,32 +177,64 @@ class TestConfig(unittest.TestCase):
 
 
 class FakeCar:
-    """假的车端：收到 PARAM_SET 回 PARAM_VALUE + ACK，可以设前几帧丢掉、或者一直不回"""
+    """假的车端，规矩和 C 板一样：写参数回 PARAM_VALUE，读全部逐个报、报完回 ACK，激励和系统控制回 ACK。
+    波形要测试自己发（emit）"""
 
     is_sim = False
     name = "fake"
 
-    def __init__(self, drop_first=0, silent=False):
-        self.drop = drop_first
-        self.silent = silent
-        self.sets = 0
+    def __init__(self, values=None):
+        self.values = dict(values or {})
+        self.drop = 0               # 接下来几个请求当没收到（心跳不算）
+        self.silent = False         # 只回心跳
+        self.skip = set()           # 读全部时漏报的参数，单个问才给
+        self.result = P.STATUS_OK   # 激励、系统控制的结果
+        self.state = P.STATE_RELAX  # 心跳里报的
+        self.hold = None            # 不是 None 时写参数的回应先攒着
+        self.got = []               # 收到的帧，心跳不记
         self._parser = P.StreamParser()
         self._out = bytearray()
         self._cv = threading.Condition()
 
+    def emit(self, cmd, payload):
+        with self._cv:
+            self._out += P.pack(cmd, payload)
+            self._cv.notify()
+
+    def emit_wave(self, first_ms, group=0):
+        self.emit(P.CMD_WAVE_BATCH, P.encode_wave_batch(first_ms, group, 2, [(0.0,) * 8] * 5))
+
+    def count(self, cmd, head=b""):
+        return sum(1 for f in self.got if f.cmd == cmd and f.data.startswith(head))
+
+    def _value(self, pid):
+        ok = pid in self.values
+        return P.PARAM_VALUE.pack(pid, self.values.get(pid, 0.0), P.STATUS_OK if ok else P.STATUS_UNKNOWN_ID)
+
     def write(self, data):
         for f in self._parser.feed(data):
-            if f.cmd != P.CMD_PARAM_SET:
+            if f.cmd == P.CMD_HEARTBEAT:
+                self.emit(f.cmd, P.HEARTBEAT.pack(P.HEARTBEAT.unpack(f.data)[0], P.SRC_CAR, self.state))
                 continue
-            self.sets += 1
+            self.got.append(f)
             if self.silent or self.drop > 0:
                 self.drop -= 1
                 continue
-            pid, value = P.PARAM_SET.unpack(f.data)
-            with self._cv:
-                self._out += P.pack(P.CMD_PARAM_VALUE, P.PARAM_VALUE.pack(pid, value, P.STATUS_OK))
-                self._out += P.pack(P.CMD_ACK, P.ACK.pack(f.cmd, f.seq, P.STATUS_OK))
-                self._cv.notify()
+            if f.cmd == P.CMD_PARAM_SET:
+                pid, value = P.PARAM_SET.unpack(f.data)
+                self.values[pid] = value
+                if self.hold is None:
+                    self.emit(P.CMD_PARAM_VALUE, self._value(pid))
+                else:
+                    self.hold.append(self._value(pid))
+            elif f.cmd == P.CMD_PARAM_GET and P.PARAM_GET.unpack(f.data)[0] != P.PARAM_ID_ALL:
+                self.emit(P.CMD_PARAM_VALUE, self._value(P.PARAM_GET.unpack(f.data)[0]))
+            else:
+                if f.cmd == P.CMD_PARAM_GET:
+                    for pid in self.values:
+                        if pid not in self.skip:
+                            self.emit(P.CMD_PARAM_VALUE, self._value(pid))
+                self.emit(P.CMD_ACK, P.ACK.pack(f.cmd, f.seq, self.result))
 
     def read(self, timeout=0.05):
         with self._cv:
@@ -192,36 +249,142 @@ class FakeCar:
 
 
 class TestLink(unittest.TestCase):
-    def _run(self, car, wait):
-        events = []
-        link = Link(car, lambda *a: None, events.append)
-        link.param_set(0x0104, 0.016)
-        time.sleep(wait)
-        link.close()
-        return [e for e in events if e["t"] == "param"]
+    KP = 0x0104
+
+    def open(self, car, **kw):
+        self.events = []
+        self.waves = []
+        self.link = Link(car, lambda *w: self.waves.append(w), self.events.append, **kw)
+        self.addCleanup(self.link.close)
+        return self.link
+
+    def of(self, t, **match):
+        return [e for e in list(self.events) if e["t"] == t and all(e.get(k) == v for k, v in match.items())]
 
     def test_retry_after_lost_frame(self):
-        car = FakeCar(drop_first=1)
-        ev = self._run(car, 0.6)
-        self.assertEqual(car.sets, 2)
-        self.assertEqual(ev[0]["state"], "ok")
-        self.assertAlmostEqual(ev[0]["value"], 0.016, places=6)
+        car = FakeCar()
+        car.drop = 1
+        self.open(car).param_set(self.KP, 0.016)
+        self.assertTrue(wait_until(lambda: self.of("param")))
+        self.assertEqual(car.count(P.CMD_PARAM_SET), 2)
+        ev, = self.of("param")
+        self.assertEqual(ev["state"], "ok")
+        self.assertAlmostEqual(ev["value"], 0.016, places=6)
 
     def test_gives_up_after_three_tries(self):
-        car = FakeCar(silent=True)
-        ev = self._run(car, 0.9)
-        self.assertEqual(car.sets, 3)
-        self.assertEqual(ev[-1]["state"], "fail")
+        car = FakeCar()
+        car.silent = True
+        self.open(car).param_set(self.KP, 0.016)
+        self.assertTrue(wait_until(lambda: self.of("param")))
+        self.assertEqual(car.count(P.CMD_PARAM_SET), 3)
+        self.assertEqual(self.of("param")[0]["state"], "fail")
+
+    def test_reply_to_older_write_does_not_finish_newer_one(self):
+        """连着改两次，先到的是上一次的回应：它不能把后一次也算成写好了"""
+        car = FakeCar()
+        car.hold = []
+        link = self.open(car)
+        link.param_set(self.KP, 0.016)
+        link.param_set(self.KP, 0.017)
+        car.emit(P.CMD_PARAM_VALUE, car.hold[0])
+        self.assertTrue(wait_until(lambda: self.of("param", state="value")))
+        self.assertFalse(self.of("param", state="ok"))
+        car.emit(P.CMD_PARAM_VALUE, car.hold[1])
+        self.assertTrue(wait_until(lambda: self.of("param", state="ok")))
+        self.assertAlmostEqual(self.of("param", state="ok")[0]["value"], 0.017, places=6)
+
+    def test_get_all_asks_for_gaps(self):
+        """读全部时丢了的逐个补问，车端说没有的才标没有"""
+        car = FakeCar({0x0101: 10.0, 0x0102: 0.5})
+        car.skip = {0x0102}
+        self.open(car, param_ids=[0x0101, 0x0102, 0x0401]).get_all()
+        self.assertTrue(wait_until(lambda: self.of("param", id=0x0401)))
+        self.assertTrue(wait_until(lambda: self.of("param", id=0x0102)))
+        self.assertEqual(self.of("param", id=0x0101)[0]["value"], 10.0)
+        self.assertEqual(self.of("param", id=0x0102)[0]["value"], 0.5)
+        self.assertEqual(self.of("param", id=0x0401)[0]["state"], "missing")
+        self.assertTrue(self.of("ack", what="get_all", ok=True))
+
+    def test_mode_follows_car(self):
+        """使能以车端报的为准：应答成功才算使能，心跳说无力就退回，这边没使能车端却在闭环就让它退出"""
+        car = FakeCar()
+        link = self.open(car)
+        car.result = P.STATUS_ERROR
+        link.set_mode(P.MODE_IMU)
+        self.assertTrue(wait_until(lambda: self.of("ack", what="mode", ok=False)))
+        self.assertEqual(link.mode, P.MODE_RELAX)
+        self.assertIn("IMU", self.of("ack", what="mode")[0]["reason"])
+
+        car.result, car.state = P.STATUS_OK, P.STATE_NORMAL
+        link.set_mode(P.MODE_IMU)
+        self.assertTrue(wait_until(lambda: link.mode == P.MODE_IMU))
+        time.sleep(0.25)            # 心跳说在闭环，一直保持
+        self.assertEqual(link.mode, P.MODE_IMU)
+
+        car.state = P.STATE_RELAX
+        self.assertTrue(wait_until(lambda: link.mode == P.MODE_RELAX))
+        self.assertTrue([e for e in self.of("car") if "text" in e])
+
+        relax = P.SYS_CTRL.pack(P.SYS_GIMBAL_MODE, P.MODE_RELAX)
+        self.assertEqual(car.count(P.CMD_SYS_CTRL, relax), 0)
+        car.state = P.STATE_NORMAL
+        self.assertTrue(wait_until(lambda: car.count(P.CMD_SYS_CTRL, relax) > 0))
+
+    def test_estop_cancels_enable_and_reports_lock(self):
+        car = FakeCar()
+        link = self.open(car)
+        car.drop = 1                # 使能的那一帧丢了，正等着重发
+        link.set_mode(P.MODE_IMU)
+        link.estop()
+        self.assertTrue(wait_until(lambda: link.estopped))
+        time.sleep(0.3)
+        self.assertEqual(car.count(P.CMD_SYS_CTRL), 1)      # 没有重发
+        car.emit(P.CMD_CAR_STATUS, P.CAR_STATUS.pack(*([0] * 12)))      # 车端说没锁：以它为准
+        self.assertTrue(wait_until(lambda: not link.estopped))
+
+    def test_wave_loss_and_reboot(self):
+        car = FakeCar()
+        link = self.open(car)
+        for first in (100, 110, 120, 140, 151):     # 130 丢了；最后隔 11 ms 是 tick 走快一格，不算丢
+            car.emit_wave(first)
+        self.assertTrue(wait_until(lambda: len(self.waves) == 25))
+        self.assertEqual(self.waves[6], (112, 0, (0.0,) * 8))       # 第二帧的第二个采样
+        self.assertAlmostEqual(link.snapshot()["wave_loss"], 100.0 / 6, places=1)
+        self.assertEqual(link.snapshot()["wave_hz"], 25)
+        self.assertFalse(self.of("log"))
+        car.emit_wave(5)
+        self.assertTrue(wait_until(lambda: self.of("log")))
+        self.assertIn("复位", self.of("log")[0]["text"])
+
+    def test_syncs_when_car_has_no_wave(self):
+        """连上就自己开波形、读参数；波形停了（主控复位、心跳断过）再来一遍。车端说没有这一组就不再要"""
+        car = FakeCar({0x0101: 10.0})
+        start = P.SYS_CTRL.pack(P.SYS_WAVE_START, 1)
+        self.open(car, group=1)
+        self.assertTrue(wait_until(lambda: car.count(P.CMD_SYS_CTRL, start) == 1 and car.count(P.CMD_PARAM_GET) == 1))
+        for i in range(12):         # 有波形就不再要
+            car.emit_wave(1000 + 10 * i, 1)
+            time.sleep(0.1)
+        self.assertEqual(car.count(P.CMD_SYS_CTRL, start), 1)
+        self.assertFalse(self.of("ack"))        # 自动做的不报
+        car.result = P.STATUS_UNKNOWN_ID
+        self.assertTrue(wait_until(lambda: self.of("ack", what="wave", ok=False)))
+        n = car.count(P.CMD_SYS_CTRL, start)
+        time.sleep(1.2)
+        self.assertEqual(car.count(P.CMD_SYS_CTRL, start), n)
 
 
 class TestSim(unittest.TestCase):
+    HEARTBEAT = P.Frame(P.CMD_HEARTBEAT, 0, P.HEARTBEAT.pack(0, P.SRC_PC, 0))
+
     def test_pid_ki_change_keeps_i_term(self):
         pid = Pid()
         pid.gains(0.01, 0.2, 0.0)
-        pid.limits(1.0, 1.0)
+        pid.lim = 1.0
         for _ in range(500):
-            pid.calc(10.0, 0.0, 0.001)
+            pid.calc(10.0, 0.0)
         before = pid.ki * pid.integral
+        self.assertGreater(before, 0.5)
         pid.gains(0.01, 0.5, 0.0)
         self.assertAlmostEqual(pid.ki * pid.integral, before, places=9)
         pid.gains(0.01, 0.0, 0.0)
@@ -229,25 +392,27 @@ class TestSim(unittest.TestCase):
         self.assertEqual(pid.integral, 0.0)
 
     def _step(self, speed_kp):
+        """yaw 在 IMU 模式走 10°，返回（冲过头几度，转速换向几次）"""
         car = SimCar()
-        car.p[0x0104] = speed_kp
-        for _ in range(300):
-            car.step()
-        base = car.imu[0]
-        car.start_excite(0, P.EXCITE_STEP, 10.0, 0.0, 2000)
+        run = lambda n: [car.step((self.HEARTBEAT,)) for _ in range(n)]     # noqa: E731
+        run(10)
+        self.assertEqual(car.set_param(0x0104, speed_kp), P.STATUS_OK)
+        self.assertEqual(car.set_mode(P.MODE_IMU), P.STATUS_OK)
+        run(500)
+        base = car.hold[0]
+        self.assertEqual(car.start_excite(0, P.EXCITE_STEP, 10.0, 0.0, 2000), P.STATUS_OK)
         peak, flips, last = -1e9, 0, 0
-        for _ in range(2000):
-            car.step()
-            peak = max(peak, car.imu[0] - base)
-            s = (car.imu[2] > 20) - (car.imu[2] < -20)
-            if s and last and s != last:
-                flips += 1
-            if s:
-                last = s
+        for _ in range(1900):
+            run(1)
+            _, actual, _, _, rate = car.axes[0].wave(False)[:5]
+            peak = max(peak, actual - base)
+            sign = (rate > 20) - (rate < -20)
+            flips += bool(sign and last and sign != last)
+            last = sign or last
         return peak - 10.0, flips
 
     def test_yaw_config_gains_stable_high_gain_oscillates(self):
-        overshoot, flips = self._step(0.013)
+        overshoot, flips = self._step(params.config_values()[0x0104])
         self.assertLess(overshoot, 2.0)
         self.assertLess(flips, 5)
         _, flips = self._step(0.03)
@@ -255,24 +420,47 @@ class TestSim(unittest.TestCase):
 
     def test_transport_end_to_end(self):
         waves, events = [], []
-        link = Link(SimTransport(), lambda *w: waves.append(w), events.append)
-        link.wave_start(1)
-        link.param_set(0x0205, 0.06)
+        of = lambda t, **m: [e for e in list(events)                        # noqa: E731
+                             if e["t"] == t and all(e.get(k) == v for k, v in m.items())]
+        link = Link(SimTransport(), lambda *w: waves.append(w), events.append, [p.pid for p in params.PARAMS], 1)
+        self.addCleanup(link.close)
+        ids = {p.pid for p in GIMBAL_PARAMS}
+        self.assertEqual(len(ids), 31)
+        # 连上就自己读全部参数、开波形。底盘、发射、恒温的参数车上没有
+        self.assertTrue(wait_until(lambda: {e["id"] for e in of("param", state="value")} == ids
+                                   and {e["id"] for e in of("param", state="missing")}
+                                   == {p.pid for p in params.PARAMS} - ids))
+        link.param_set(0x0205, 0.3)
+        self.assertTrue(wait_until(lambda: of("param", id=0x0205, state="ok")))
+
+        link.excite(1, P.EXCITE_STEP, 2.0, 0.0, 500)
+        self.assertTrue(wait_until(lambda: of("ack", what="excite", ok=False)))     # 还没使能
+        link.set_mode(P.MODE_ENCODER)
+        self.assertTrue(wait_until(lambda: link.mode == P.MODE_ENCODER))
+        link.excite(1, P.EXCITE_STEP, 2.0, 0.0, 300)
+        self.assertTrue(wait_until(lambda: of("ack", what="excite", ok=True)))
+        time.sleep(0.5)
+        cmd = [w[2][0] for w in waves]
+        self.assertAlmostEqual(max(cmd) - cmd[-1], 2.0, places=3)
+
         link.estop()
-        time.sleep(1.2)
+        self.assertTrue(wait_until(lambda: of("ack", what="estop", ok=True)))
+        self.assertTrue(link.estopped)
+        self.assertEqual(link.mode, P.MODE_RELAX)
+        link.set_mode(P.MODE_ENCODER)
+        self.assertTrue(wait_until(lambda: of("ack", what="mode", ok=False)))       # 锁着不许使能
         link.estop(release=True)
+        self.assertTrue(wait_until(lambda: of("ack", what="estop_release", ok=True)))
         time.sleep(0.3)
-        link.close()
-        self.assertGreater(len(waves), 400)          # 500 Hz，丢 0.5%
-        self.assertTrue(all(w[1] == 1 for w in waves[-100:]))
-        params_ok = [e for e in events if e["t"] == "param" and e["id"] == 0x0205 and e["state"] == "ok"]
-        self.assertTrue(params_ok)
-        self.assertAlmostEqual(params_ok[-1]["value"], 0.06, places=6)
-        self.assertTrue(any(e["t"] == "ack" and e["what"] == "estop" and e["ok"] for e in events))
-        self.assertTrue(any(e["t"] == "ack" and e["what"] == "estop_release" and e["ok"] for e in events))
-        link_ev = [e for e in events if e["t"] == "link"][-1]
-        self.assertTrue(link_ev["car_alive"])
-        self.assertGreater(link_ev["wave_hz"], 400)
+        self.assertFalse(link.estopped)
+        self.assertEqual(link.mode, P.MODE_RELAX)                                   # 解除以后仍然无力
+
+        self.assertTrue(all(w[1] == 1 for w in waves))
+        status = link.snapshot()
+        self.assertTrue(status["car_alive"])
+        self.assertTrue(status["tuner_ok"])
+        self.assertGreater(status["wave_hz"], 400)          # 500 Hz，丢 0.5%
+        self.assertLess(status["wave_loss"], 5.0)
 
 
 def ws_connect(port):
@@ -312,35 +500,75 @@ def ws_recv(s):
 
 
 class TestServer(unittest.TestCase):
-    def test_websocket_hello_connect_wave(self):
+    def setUp(self):
         from tuner import server
-        srv, hub, url = server.start(0)
-        try:
-            s = ws_connect(srv.server_address[1])
-            ws_send(s, {"t": "hello"})
-            kinds = {}
-            while "ports" not in kinds:
-                op, data = ws_recv(s)
-                m = json.loads(data)
-                kinds[m["t"]] = m
-            hello = kinds["hello"]
-            self.assertEqual(len(hello["params"]), len(params.PARAMS))
-            self.assertIn("GIMBAL_YAW_SPEED_KP", hello["config"])
-            ws_send(s, {"t": "connect", "port": "sim", "group": 0})
-            deadline = time.time() + 3
-            got_bin = False
-            while time.time() < deadline and not got_bin:
-                op, data = ws_recv(s)
-                if op == 0x2:
-                    kind, group, nch, _, n = struct.unpack_from("<BBBBI", data)
-                    self.assertEqual((kind, group, nch), (1, 0, 8))
-                    self.assertEqual(len(data), 8 + 4 * n + 4 * n * nch)
-                    got_bin = True
-            self.assertTrue(got_bin)
-            s.close()
-        finally:
-            hub.close()
-            srv.shutdown()
+        self.srv, self.hub, _ = server.start(0)
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.addCleanup(self.hub.close)
+        self.s = ws_connect(self.srv.server_address[1])
+        self.addCleanup(self.s.close)
+        self.waves = []
+
+    def until(self, t, timeout=5.0, **match):
+        """一直收到类型是 t、字段对得上的 JSON 消息为止，路上的波形放进 self.waves"""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            op, data = ws_recv(self.s)
+            if op == 0x2:
+                self.waves.append(data)
+                continue
+            m = json.loads(data)
+            if m["t"] == t and all(m.get(k) == v for k, v in match.items()):
+                return m
+        self.fail(f"没等到 {t} {match}")
+
+    def test_hello_connect_enable_and_guard(self):
+        send = lambda **m: ws_send(self.s, m)       # noqa: E731
+        send(t="hello")
+        hello = self.until("hello")
+        self.assertEqual(len(hello["params"]), len(params.PARAMS))
+        self.assertIn("GIMBAL_YAW_SPEED_KP", hello["config"])
+        self.until("ports")
+
+        send(t="connect", port="sim", group=0)
+        self.assertEqual(self.until("state")["mode"], P.MODE_RELAX)
+        self.until("param", id=0x0104)
+        self.until("link", car_alive=True)
+        self.assertTrue(self.waves)
+        kind, group, nch, _, n = struct.unpack_from("<BBBBI", self.waves[-1])
+        self.assertEqual((kind, group, nch), (1, 0, 8))
+        self.assertEqual(len(self.waves[-1]), 8 + 4 * n + 4 * n * nch)
+
+        send(t="mode", mode=P.MODE_IMU)
+        self.assertTrue(self.until("ack", what="mode")["ok"])
+        # 增益加到会振：振荡保护自己急停，并说出是刚改的哪个参数
+        send(t="param", id=0x0104, value=0.05)
+        self.until("param", id=0x0104, state="ok")
+        send(t="excite", axis=0, kind=P.EXCITE_STEP, amp=10, freq=0, dur=3000)
+        self.assertEqual(self.until("guard")["change"]["id"], 0x0104)
+        state = self.until("state", estop=True)
+        self.assertEqual(state["mode"], P.MODE_RELAX)
+
+    def test_closing_last_page_relaxes(self):
+        ws_send(self.s, {"t": "connect", "port": "sim", "group": 0})
+        self.until("link", car_alive=True)
+        ws_send(self.s, {"t": "mode", "mode": P.MODE_IMU})
+        self.assertTrue(self.until("ack", what="mode")["ok"])
+        car = self.hub.link.t.car
+        self.assertEqual(car.gimbal_mode, P.MODE_IMU)
+
+        other = ws_connect(self.srv.server_address[1])      # 还有别的页面开着：不动
+        self.addCleanup(other.close)
+        self.assertTrue(wait_until(lambda: self.hub.client_count() == 2))
+        self.s.close()
+        self.assertTrue(wait_until(lambda: self.hub.client_count() == 1))
+        time.sleep(0.2)
+        self.assertEqual(car.gimbal_mode, P.MODE_IMU)
+
+        other.close()
+        self.assertTrue(wait_until(lambda: car.gimbal_mode == P.MODE_RELAX, 1.0))
+        self.assertIsNotNone(self.hub.link)                 # 连接还在，刷新完接着用
 
 
 if __name__ == "__main__":

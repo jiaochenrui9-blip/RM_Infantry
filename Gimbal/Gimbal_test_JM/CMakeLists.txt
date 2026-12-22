@@ -56,6 +56,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/ins/ins.c
     App/robot_cmd/robot_cmd.c
     App/shoot/shoot.c
+    App/tuner/tuner.c
     App/USB/USB.c
 
     # 云台使用 YHorizon-JM（原生协议），发射机构使用大疆电机
@@ -86,6 +87,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/ins
     App/robot_cmd
     App/shoot
+    App/tuner
     App/USB
 
     ${SHARED_DIR}/Devices/JM

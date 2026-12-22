@@ -24,7 +24,7 @@ from . import __version__
 from . import params
 from . import protocol as P
 from .link import Link, SerialTransport, list_ports
-from .sim import MODELED, SimTransport
+from .sim import SimTransport
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -114,7 +114,7 @@ class WsClient:
 
 class Guard:
     """振荡保护，规则和 tools/pid_step.py 一样：斜坡走完 100 ms 以后，最近 300 ms 里 60% 以上的时间电流顶限幅，
-    或者 800 ms 里转速换向 5 次以上（每次超过 20°/s），就急停。只看云台两个波形组。"""
+    或者 800 ms 里转速换向 5 次以上（每次超过 20°/s），就急停。只看云台两个波形组，无力时不用喂。"""
 
     def __init__(self) -> None:
         self.on = True
@@ -164,9 +164,8 @@ class Hub:
         self.clients = []
         self.link = None
         self.port = None
-        self.car = {}               # 车端回读的参数值
+        self.car = {}               # 车端报过的参数值，车端说没有的是 None
         self.last_change = None     # 最近一次改参数：{id, old, new, at}
-        self.estop = False
         self.guard = Guard()
         self.config = params.config_values()
         self.ever_client = False
@@ -188,6 +187,9 @@ class Hub:
             if c in self.clients:
                 self.clients.remove(c)
             self.last_seen = time.monotonic()
+            link = None if self.clients else self.link
+        if link:        # 页面全关了，没有急停按钮了：云台马上无力，不等程序退出。刷新页面也会走到这里
+            link.set_mode(P.MODE_RELAX, auto=True)
 
     def client_count(self) -> int:
         with self.lock:
@@ -200,9 +202,10 @@ class Hub:
             c.send_json(obj)
 
     def _state(self) -> dict:
-        return {"t": "state", "connected": self.link is not None, "port": self.port,
-                "sim": bool(self.link and self.link.t.is_sim), "estop": self.estop,
-                "guard": self.guard.on, "modeled": sorted(MODELED) if self.link and self.link.t.is_sim else None}
+        link = self.link
+        return {"t": "state", "connected": link is not None, "port": self.port, "sim": bool(link and link.t.is_sim),
+                "mode": link.mode if link else P.MODE_RELAX, "estop": bool(link and link.estopped),
+                "guard": self.guard.on}
 
     # ---------------------------------------------------------------- 链路回调（链路线程里调用）
 
@@ -212,14 +215,15 @@ class Hub:
 
     def on_event(self, ev: dict) -> None:
         t = ev["t"]
-        if t == "param" and ev.get("value") is not None and ev["state"] in ("ok", "fail"):
+        if t == "param" and (ev["value"] is not None or ev["state"] == "missing"):
             self.car[ev["id"]] = ev["value"]
-        elif t == "ack" and ev["what"] in ("estop", "estop_release") and ev["ok"]:
-            self.estop = ev["what"] == "estop"
-            if not self.estop:
-                self.guard.armed = True
-                self.guard.reset()
+        elif t == "car":            # 使能或急停变了
+            self.guard.armed = True
+            self.guard.reset()
             self.broadcast(self._state())
+            if "text" in ev:
+                self.broadcast({"t": "notice", "title": "云台无力", "text": ev["text"]})
+            return
         elif t == "link_lost":
             threading.Thread(target=self.disconnect, args=(ev["text"],), daemon=True).start()
             return
@@ -252,7 +256,7 @@ class Hub:
 
     def _check_guard(self, batch) -> None:
         link = self.link
-        if link is None or self.estop:
+        if link is None or link.mode == P.MODE_RELAX:
             return
         limit = self.car.get(0x0301) or self.config.get(0x0301) or 1.0
         for ts, group, v in batch:
@@ -268,16 +272,16 @@ class Hub:
 
     # ---------------------------------------------------------------- 界面指令
 
-    def connect(self, port: str, baud: int) -> None:
+    def connect(self, port: str, baud: int, group: int) -> None:
+        """打开串口。波形、参数不用在这里要：Link 一听到车端的心跳就会去开、去读"""
         self.disconnect()
         transport = SimTransport() if port == "sim" else SerialTransport(port, baud)
         with self.lock:
-            self.port = "sim" if port == "sim" else port
+            self.port = port
             self.car = {}
-            self.estop = False
             self.guard.armed = True
             self.guard.reset()
-            self.link = Link(transport, self.on_wave, self.on_event)
+            self.link = Link(transport, self.on_wave, self.on_event, [p.pid for p in params.PARAMS], group)
         self.broadcast(self._state())
         self.broadcast({"t": "log", "level": "info",
                         "text": "已连接离线仿真车" if port == "sim" else f"已打开 {port}（{baud}），等发射端 ESP32 的链路状态"})
@@ -299,13 +303,15 @@ class Hub:
                 self.config = params.config_values()
                 client.send_json(dict(params.describe(), t="hello", version=__version__))
                 client.send_json(self._state())
+                if link:            # 页面刷新过：已经读到的参数补给它
+                    for pid, value in list(self.car.items()):
+                        client.send_json({"t": "param", "id": pid, "value": value,
+                                          "state": "missing" if value is None else "value"})
                 client.send_json({"t": "ports", "list": list_ports()})
             elif t == "ports":
                 client.send_json({"t": "ports", "list": list_ports()})
             elif t == "connect":
-                self.connect(m["port"], int(m.get("baud", 921600)))
-                self.link.wave_start(int(m.get("group", 0)))
-                self.link.get_all()
+                self.connect(m["port"], int(m.get("baud", 921600)), int(m.get("group", 0)))
             elif t == "disconnect":
                 self.disconnect()
             elif t == "defines":
@@ -329,13 +335,13 @@ class Hub:
                 link.param_set(pid, value)
             elif t == "get_all":
                 link.get_all()
+            elif t == "mode":
+                link.set_mode(int(m["mode"]))
             elif t == "reset_default":
                 link.sys_ctrl(P.SYS_RESET_DEFAULT, 0, "reset_default", m.get("req"))
             elif t == "wave":
                 self.guard.reset()
                 link.wave_start(int(m["group"]))
-            elif t == "wave_stop":
-                link.sys_ctrl(P.SYS_WAVE_STOP, 0, "wave_stop")
             elif t == "excite":
                 self.guard.reset()
                 link.excite(int(m["axis"]), int(m["kind"]), float(m["amp"]), float(m["freq"]), int(m["dur"]),

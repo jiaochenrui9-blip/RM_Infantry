@@ -12,6 +12,7 @@
 #include "gimbal.h"
 #include "shoot.h"
 #include "robot_cmd.h"
+#include "tuner.h"
 #include "pc_link_dma.h"
 #include "ins.h"
 #include "USB.h"
@@ -126,10 +127,12 @@ void Robot_Loop(void)
     INS_GetFeedback(&imu);
     Gimbal_SetImu(&imu);
 
-    /* 1. 指令：上位机经 ESP32 发来的控制帧，掉线、急停、没使能、IMU 没好、云台没进 IMU（电机掉线）时全部无力 */
+    /* 1. 指令：上位机经 ESP32 发来的控制帧，掉线、急停、没使能、IMU 没好、云台没进 IMU（电机掉线）时全部无力。
+          RM-Tuner 使能了云台时，云台的指令换成调参的，底盘、发射还是无力 */
     Gimbal_GetFeedback(&gimbal_fb);
     Shoot_GetFeedback(&shoot_fb);
     RobotCmd_Update(now, &imu, &gimbal_fb, &shoot_fb, &gimbal_cmd, &chassis_cmd, &shoot_cmd);
+    Tuner_Update(&imu, &gimbal_fb, &gimbal_cmd);
     Gimbal_SetCmd(&gimbal_cmd);
     Shoot_SetCmd(&shoot_cmd);
 
@@ -153,8 +156,9 @@ void Robot_Loop(void)
     /* 三个大疆电机合成一帧 0x200；第四槽为零。CAN2 邮箱与 CAN1 独立。 */
     (void)DJI_MotorManager_SendAll(&robot_can2);
 
-    /* 4. 调试：USB 虚拟串口每 20 ms 发一次 yaw 角速度（VOFA） */
+    /* 4. 调试：USB 虚拟串口每 20 ms 发一次 yaw 角速度（VOFA）；RM-Tuner 开了波形就回传。放在 CAN 发完以后，不拖慢控制 */
     Usb_SendGyro(&imu);
+    Tuner_SendWave(now);
 }
 
 /* HAL 的 CAN 接收回调：每次读一帧，按总线交给对应的 manager。

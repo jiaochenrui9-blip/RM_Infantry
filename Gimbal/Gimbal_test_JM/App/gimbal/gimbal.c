@@ -39,6 +39,18 @@ static GimbalMode_e gimbal_mode;
 static uint8_t gimbal_fault;        /* 闭环时电机掉线或 IMU 失效 → 锁在 RELAX，指令给一次 RELAX 才解除 */
 static uint8_t gimbal_online;       /* 这一周期 yaw、pitch 两个电机都在线 */
 
+/* 不属于某个轴、某个 PID 的参数，含义见 gimbal_config.h。用变量存是为了在线调（文件末尾的参数表），
+   断电、复位后回到宏里的值 */
+static float gimbal_ramp_deg_per_ms = GIMBAL_RAMP_DEG_PER_MS;
+static float gimbal_ramp_accel_dps2 = GIMBAL_RAMP_ACCEL_DPS2;
+static float gimbal_speed_ff_ratio = GIMBAL_SPEED_FF_RATIO;
+static float gimbal_yaw_friction_ff = GIMBAL_YAW_FRICTION_FF;
+static float gimbal_yaw_viscous_ff = GIMBAL_YAW_VISCOUS_FF;
+static float gimbal_yaw_friction_band_dps = GIMBAL_YAW_FRICTION_BAND_DPS;
+static float gimbal_pitch_gravity_ff = GIMBAL_PITCH_GRAVITY_FF;
+static float gimbal_pitch_friction_ff = GIMBAL_PITCH_FRICTION_FF;
+static float gimbal_pitch_friction_band_dps = GIMBAL_PITCH_FRICTION_BAND_DPS;
+
 static HAL_StatusTypeDef Gimbal_AxisInit(GimbalAxis_t *axis, JM_Manager_t *bus,
                                          uint8_t can_id, int8_t direction, float zero_rad,
                                          float min_deg, float max_deg, float inertia_kgm2)
@@ -78,7 +90,7 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
     float cur = Math_Clamp(Math_WrapDeg180(axis->target_deg - offset), axis->min_deg, axis->max_deg);
     float goal = Math_Clamp(Math_WrapDeg180(cmd_deg - offset), axis->min_deg, axis->max_deg);
     float diff = goal - cur;
-    const float accel_step = GIMBAL_RAMP_ACCEL_DPS2 * GIMBAL_DT_S;    /* 斜坡速度每周期最多变多少，°/s */
+    const float accel_step = gimbal_ramp_accel_dps2 * GIMBAL_DT_S;    /* 斜坡速度每周期最多变多少，°/s */
     const float last_ramp_dps = axis->ramp_dps;
     float ramp_speed;
     float error;
@@ -101,7 +113,7 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
        这两种情况速度会突变，换来目标只在 cur 和 goal 之间走，不会走过指令，也就出不了限位。 */
     ramp_speed = (axis->ramp_dps * diff > 0.0f) ? fabsf(axis->ramp_dps) : 0.0f;
     ramp_speed = fminf(ramp_speed + accel_step,
-                       fminf(GIMBAL_RAMP_DEG_PER_MS / GIMBAL_DT_S,
+                       fminf(gimbal_ramp_deg_per_ms / GIMBAL_DT_S,
                              accel_step * (sqrtf(0.25f + 2.0f * fabsf(diff) / (accel_step * GIMBAL_DT_S)) - 0.5f)));
     /* 这一周期走不到 goal 就按 ramp_speed 走，走得到就停在 goal 上（下一周期 diff = 0，速度归 0） */
     if (ramp_speed * GIMBAL_DT_S < fabsf(diff))
@@ -114,13 +126,14 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
 
     /* 速度前馈：目标的角速度直接给速度环。
        没有它，角度环只能靠误差产生这个速度，斜坡时会一直落后“斜坡速度 / 角度环 Kp”度。 */
-    ff_dps = GIMBAL_SPEED_FF_RATIO * axis->ramp_dps;
+    ff_dps = gimbal_speed_ff_ratio * axis->ramp_dps;
 
     /* 误差先折到 ±180°，再把 PID 目标写成“反馈 + 误差”，跨 ±180° 时误差不会算成 350° */
     error = Math_WrapDeg180(axis->target_deg - fb_deg);
     PID_SetTarget(&axis->angle_pid, fb_deg + error);
+    /* 加上前馈以后再按角度环自己的输出限幅（角速度限幅）限一次 */
     speed_target_dps = Math_Clamp(PID_Calculate(&axis->angle_pid, fb_deg, GIMBAL_DT_S) + ff_dps,
-                                  -GIMBAL_SPEED_LIMIT_DPS, GIMBAL_SPEED_LIMIT_DPS);
+                                  axis->angle_pid.outMin, axis->angle_pid.outMax);
     PID_SetTarget(&axis->speed_pid, speed_target_dps);
     /* 加速度前馈：J × 斜坡这一周期的角加速度 / Kt，就是云台跟着斜坡加速、减速要的电流，速度环不用靠误差去产生它。
        加在速度环外面，不进积分。斜坡速度突变的那一周期（指令掉头、突然近到刹不住）算出来很大，
@@ -132,7 +145,8 @@ static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg,
 
 static void Gimbal_AxisOutput(GimbalAxis_t *axis, float current)
 {
-    current = Math_Clamp(current, -GIMBAL_CURRENT_LIMIT, GIMBAL_CURRENT_LIMIT);
+    /* 加上前馈以后再按速度环自己的输出限幅（电流限幅）限一次 */
+    current = Math_Clamp(current, axis->speed_pid.outMin, axis->speed_pid.outMax);
     /* RELAX 时驱动发 DISABLE 关桥、真的没力；进闭环时下一帧就是电流指令。
        原生固件没有指令超时：调试器暂停、程序卡死、CAN 断了，电机一直保持最后一条电流（见 jm.h 开头）。 */
     JM_SetCurrent(&axis->motor, (gimbal_mode != GIMBAL_MODE_RELAX) ? 1U : 0U,
@@ -288,12 +302,12 @@ void Gimbal_Update(uint32_t now_tick)
        pitch 摩擦：按斜坡速度 ramp_dps 给纯开环库仑前馈，起步时先垫上大部分动摩擦，静止归 0 且不激发弹性共振。 */
     if (gimbal_mode != GIMBAL_MODE_RELAX)
     {
-        yaw_current += GIMBAL_YAW_FRICTION_FF *
-                           Math_Clamp(gimbal_yaw.rate_dps / GIMBAL_YAW_FRICTION_BAND_DPS, -1.0f, 1.0f) +
-                       GIMBAL_YAW_VISCOUS_FF * gimbal_yaw.rate_dps;
-        pitch_current += GIMBAL_PITCH_GRAVITY_FF * cosf(gimbal_pitch.angle_deg * GIMBAL_RAD_PER_DEG) +
-                         GIMBAL_PITCH_FRICTION_FF *
-                             Math_Clamp(gimbal_pitch.ramp_dps / GIMBAL_PITCH_FRICTION_BAND_DPS, -1.0f, 1.0f);
+        yaw_current += gimbal_yaw_friction_ff *
+                           Math_Clamp(gimbal_yaw.rate_dps / gimbal_yaw_friction_band_dps, -1.0f, 1.0f) +
+                       gimbal_yaw_viscous_ff * gimbal_yaw.rate_dps;
+        pitch_current += gimbal_pitch_gravity_ff * cosf(gimbal_pitch.angle_deg * GIMBAL_RAD_PER_DEG) +
+                         gimbal_pitch_friction_ff *
+                             Math_Clamp(gimbal_pitch.ramp_dps / gimbal_pitch_friction_band_dps, -1.0f, 1.0f);
     }
 
     /* RELAX 时两个电流都是 0，电机也被停止 */
@@ -314,4 +328,160 @@ void Gimbal_GetFeedback(GimbalFeedback_t *feedback)
     feedback->pitch_rel_deg = gimbal_pitch.angle_deg;
     feedback->yaw_imu_deg = gimbal_imu.yaw_deg;
     feedback->pitch_imu_deg = gimbal_imu.pitch_deg;
+}
+
+/* ---- 在线调参：参数表和波形 ---- */
+
+typedef struct
+{
+    uint16_t id;            /* 和上位机 RM-Tuner 的 params.py 是同一张表，范围也一样 */
+    float *value;           /* 控制算法用的就是这一份 */
+    float def;              /* gimbal_config.h 里的值，恢复默认用 */
+    float min;
+    float max;
+    uint8_t relax_only;     /* 1：只许无力时改。中值一改反馈角就跳，软限位一改目标会被直接拉回限位内，都不经过斜坡 */
+} GimbalParam_t;
+
+/* 电流、角速度限幅两个轴共用一个参数，表里指的是 yaw 的那份，其余几处由 Gimbal_SyncLimits 抄过去 */
+static const GimbalParam_t gimbal_params[] = {
+    {0x0101U, &gimbal_yaw.angle_pid.Kp, GIMBAL_YAW_ANGLE_KP, 0.0f, 40.0f, 0U},
+    {0x0102U, &gimbal_yaw.angle_pid.Ki, GIMBAL_YAW_ANGLE_KI, 0.0f, 10.0f, 0U},
+    {0x0103U, &gimbal_yaw.angle_pid.Kd, GIMBAL_YAW_ANGLE_KD, 0.0f, 5.0f, 0U},
+    {0x0104U, &gimbal_yaw.speed_pid.Kp, GIMBAL_YAW_SPEED_KP, 0.0f, 0.1f, 0U},
+    {0x0105U, &gimbal_yaw.speed_pid.Ki, GIMBAL_YAW_SPEED_KI, 0.0f, 2.0f, 0U},
+    {0x0106U, &gimbal_yaw.speed_pid.Kd, GIMBAL_YAW_SPEED_KD, 0.0f, 0.01f, 0U},
+    {0x0107U, &gimbal_yaw.inertia_kgm2, GIMBAL_YAW_INERTIA_KGM2, 0.0f, 0.15f, 0U},
+    {0x0108U, &gimbal_yaw_friction_ff, GIMBAL_YAW_FRICTION_FF, 0.0f, 0.5f, 0U},
+    {0x0109U, &gimbal_yaw_viscous_ff, GIMBAL_YAW_VISCOUS_FF, 0.0f, 0.02f, 0U},
+    {0x010AU, &gimbal_yaw_friction_band_dps, GIMBAL_YAW_FRICTION_BAND_DPS, 1.0f, 50.0f, 0U},
+    {0x010BU, &gimbal_yaw.zero_rad, GIMBAL_YAW_ZERO_RAD, -3.1416f, 3.1416f, 1U},
+    {0x010CU, &gimbal_yaw.min_deg, GIMBAL_YAW_MIN_DEG, -180.0f, 0.0f, 1U},
+    {0x010DU, &gimbal_yaw.max_deg, GIMBAL_YAW_MAX_DEG, 0.0f, 180.0f, 1U},
+
+    {0x0201U, &gimbal_pitch.angle_pid.Kp, GIMBAL_PITCH_ANGLE_KP, 0.0f, 30.0f, 0U},
+    {0x0202U, &gimbal_pitch.angle_pid.Ki, GIMBAL_PITCH_ANGLE_KI, 0.0f, 10.0f, 0U},
+    {0x0203U, &gimbal_pitch.angle_pid.Kd, GIMBAL_PITCH_ANGLE_KD, 0.0f, 5.0f, 0U},
+    {0x0204U, &gimbal_pitch.speed_pid.Kp, GIMBAL_PITCH_SPEED_KP, 0.0f, 0.08f, 0U},
+    {0x0205U, &gimbal_pitch.speed_pid.Ki, GIMBAL_PITCH_SPEED_KI, 0.0f, 1.5f, 0U},
+    {0x0206U, &gimbal_pitch.speed_pid.Kd, GIMBAL_PITCH_SPEED_KD, 0.0f, 0.01f, 0U},
+    {0x0207U, &gimbal_pitch_gravity_ff, GIMBAL_PITCH_GRAVITY_FF, -1.5f, 1.5f, 0U},
+    {0x0208U, &gimbal_pitch.inertia_kgm2, GIMBAL_PITCH_INERTIA_KGM2, 0.0f, 0.1f, 0U},
+    {0x0209U, &gimbal_pitch.zero_rad, GIMBAL_PITCH_ZERO_RAD, -3.1416f, 3.1416f, 1U},
+    {0x020AU, &gimbal_pitch.min_deg, GIMBAL_PITCH_MIN_DEG, -60.0f, 0.0f, 1U},
+    {0x020BU, &gimbal_pitch.max_deg, GIMBAL_PITCH_MAX_DEG, 0.0f, 60.0f, 1U},
+    {0x020CU, &gimbal_pitch_friction_ff, GIMBAL_PITCH_FRICTION_FF, 0.0f, 0.5f, 0U},
+    {0x020DU, &gimbal_pitch_friction_band_dps, GIMBAL_PITCH_FRICTION_BAND_DPS, 1.0f, 200.0f, 0U},
+
+    {0x0301U, &gimbal_yaw.speed_pid.outMax, GIMBAL_CURRENT_LIMIT, 0.2f, 5.5f, 0U},
+    {0x0302U, &gimbal_yaw.angle_pid.outMax, GIMBAL_SPEED_LIMIT_DPS, 30.0f, 720.0f, 0U},
+    {0x0303U, &gimbal_ramp_deg_per_ms, GIMBAL_RAMP_DEG_PER_MS, 0.01f, 1.0f, 0U},
+    {0x0304U, &gimbal_ramp_accel_dps2, GIMBAL_RAMP_ACCEL_DPS2, 100.0f, 5000.0f, 0U},
+    {0x0305U, &gimbal_speed_ff_ratio, GIMBAL_SPEED_FF_RATIO, 0.0f, 1.5f, 0U},
+};
+#define GIMBAL_PARAM_COUNT  (sizeof(gimbal_params) / sizeof(gimbal_params[0]))
+
+static void Gimbal_SetPidLimit(PID_t *pid, float limit)
+{
+    pid->outMax = limit;
+    pid->outMin = -limit;
+    pid->integralMax = limit;
+    pid->integralMin = -limit;
+}
+
+static void Gimbal_SyncLimits(void)
+{
+    Gimbal_SetPidLimit(&gimbal_yaw.angle_pid, gimbal_yaw.angle_pid.outMax);
+    Gimbal_SetPidLimit(&gimbal_pitch.angle_pid, gimbal_yaw.angle_pid.outMax);
+    Gimbal_SetPidLimit(&gimbal_yaw.speed_pid, gimbal_yaw.speed_pid.outMax);
+    Gimbal_SetPidLimit(&gimbal_pitch.speed_pid, gimbal_yaw.speed_pid.outMax);
+}
+
+uint8_t Gimbal_GetParam(uint8_t index, uint16_t *id, float *value)
+{
+    if (index >= GIMBAL_PARAM_COUNT)
+    {
+        return 0U;
+    }
+
+    *id = gimbal_params[index].id;
+    *value = *gimbal_params[index].value;
+    return 1U;
+}
+
+HAL_StatusTypeDef Gimbal_SetParam(uint8_t index, float value)
+{
+    PID_t *const pids[] = {&gimbal_yaw.angle_pid, &gimbal_yaw.speed_pid,
+                           &gimbal_pitch.angle_pid, &gimbal_pitch.speed_pid};
+    const GimbalParam_t *param;
+
+    if (index >= GIMBAL_PARAM_COUNT)
+    {
+        return HAL_ERROR;
+    }
+    param = &gimbal_params[index];
+    /* 写成“在范围内”再取反：value 是 NaN 时两个比较都不成立，也会被挡住 */
+    if (!((value >= param->min) && (value <= param->max)))
+    {
+        return HAL_ERROR;
+    }
+    if ((param->relax_only != 0U) && (gimbal_mode != GIMBAL_MODE_RELAX))
+    {
+        return HAL_BUSY;
+    }
+
+    /* PID 存的是误差积分，输出时才乘 Ki：改 Ki 时把积分反着缩放，I 项（电流）不跳。
+       Ki 原来是 0 时积分也在攒，乘 0 正好清掉，不会一下顶到限幅 */
+    for (uint8_t i = 0U; i < (sizeof(pids) / sizeof(pids[0])); i++)
+    {
+        if (param->value == &pids[i]->Ki)
+        {
+            pids[i]->integral = (value > 0.0f) ? (pids[i]->integral * pids[i]->Ki / value) : 0.0f;
+        }
+    }
+    *param->value = value;
+    Gimbal_SyncLimits();
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef Gimbal_ResetParams(void)
+{
+    if (gimbal_mode != GIMBAL_MODE_RELAX)
+    {
+        return HAL_BUSY;
+    }
+
+    for (uint8_t i = 0U; i < GIMBAL_PARAM_COUNT; i++)
+    {
+        *gimbal_params[i].value = gimbal_params[i].def;
+    }
+    Gimbal_SyncLimits();
+    return HAL_OK;
+}
+
+void Gimbal_GetWave(uint8_t axis_index, float ch[8])
+{
+    const GimbalAxis_t *axis = (axis_index == 0U) ? &gimbal_yaw : &gimbal_pitch;
+    const float cmd_deg = (axis_index == 0U) ? gimbal_cmd.yaw_deg : gimbal_cmd.pitch_deg;
+
+    memset(ch, 0, 8U * sizeof(ch[0]));
+    if (gimbal_mode == GIMBAL_MODE_RELAX)
+    {
+        /* 无力时没有指令、目标，三条角度都给编码器角；电流都是 0 */
+        ch[0] = axis->angle_deg;
+        ch[1] = axis->angle_deg;
+        ch[2] = axis->angle_deg;
+        ch[4] = axis->rate_dps;
+        return;
+    }
+
+    /* 反馈和目标取 PID 里的那份，就是闭环实际用的，哪个模式都对。
+       实际角、斜坡目标写成“指令 + 差值”，跨 ±180° 时曲线不断开 */
+    ch[0] = cmd_deg;
+    ch[1] = cmd_deg + Math_WrapDeg180(axis->angle_pid.actual - cmd_deg);
+    ch[2] = cmd_deg + Math_WrapDeg180(axis->target_deg - cmd_deg);
+    ch[3] = axis->speed_pid.target;
+    ch[4] = axis->speed_pid.actual;
+    ch[5] = (float)axis->direction * axis->motor.current_a;     /* 乘回方向，和角度同一个正方向 */
+    ch[6] = ch[5] - axis->speed_pid.out;
+    ch[7] = axis->speed_pid.Ki * axis->speed_pid.integral;
 }

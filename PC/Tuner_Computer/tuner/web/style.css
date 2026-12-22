@@ -82,6 +82,7 @@
 html, body { height: 100%; margin: 0; }
 body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   background: var(--plane);
   color: var(--ink);
@@ -215,19 +216,24 @@ input:disabled { opacity: 0.5; }
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
+/* 窗口窄了先缩串口框，再截链路数据，急停不能被挤出去 */
+.brand, .arm, .switch, #theme, #estop { flex: none; white-space: nowrap; }
 .brand { display: flex; align-items: center; gap: 8px; }
 .logo { width: 24px; height: 24px; }
 .logo rect { fill: var(--accent); stroke: none; }
 .logo path { stroke: #fff; stroke-width: 2.6; }
 .brand-name { font-weight: 700; font-size: 15px; letter-spacing: 0.01em; }
 .brand-ver { color: var(--muted); font: 11px var(--mono); }
-.conn { display: flex; align-items: center; gap: 6px; }
-#port { width: 270px; }
+.conn { display: flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 180px; }
+#port { flex: 0 1 270px; min-width: 110px; }
 #baud { width: 96px; }
 #connect { min-width: 64px; justify-content: center; }
 #connect.on { background: var(--surface); color: var(--ink); border-color: var(--border-strong); }
 
-.status { display: flex; align-items: center; gap: 6px; }
+/* 连上以后波特率、刷新用不着，没连上时链路没有数可看，各自藏起来 */
+.connected #baud, .connected #refresh, body:not(.connected) .stat { display: none; }
+
+.status { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .pill {
   display: inline-flex;
   align-items: center;
@@ -250,6 +256,9 @@ input:disabled { opacity: 0.5; }
 .stat b { font: 600 12px var(--mono); min-width: 44px; }
 .stat.bad b { color: var(--critical); }
 
+.arm { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+.arm .seg button:disabled { opacity: 0.45; cursor: default; }
+.arm .seg button.on:not([data-value="0"]) { background: var(--accent); color: #fff; font-weight: 600; }
 #estop { height: 32px; }
 
 /* ---------------------------------------------------------------- 布局 */
@@ -524,5 +533,4 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.38); }
   .layout { grid-template-columns: 372px minmax(0, 1fr); }
   .narrow-hide { display: none; }
   .keys { display: none; }
-  #port { width: 210px; }
 }

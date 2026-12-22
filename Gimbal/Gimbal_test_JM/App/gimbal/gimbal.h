@@ -47,4 +47,21 @@ void Gimbal_SetCmd(const GimbalCmd_t *cmd);
 void Gimbal_Update(uint32_t now_tick);
 void Gimbal_GetFeedback(GimbalFeedback_t *feedback);
 
+/* ---- 在线调参用（App/tuner）。改的是内存里的值，断电、复位后回到 gimbal_config.h ---- */
+
+/* 第 index 个可调参数（从 0 数）的 ID 和现在的值；没有这么多个时返回 0 */
+uint8_t Gimbal_GetParam(uint8_t index, uint16_t *id, float *value);
+/* 改第 index 个参数，下一次 Gimbal_Update 起生效。超出范围返回 HAL_ERROR；
+   中值、软限位只许无力时改，闭环时返回 HAL_BUSY。没改成时原来的值不变。 */
+HAL_StatusTypeDef Gimbal_SetParam(uint8_t index, float value);
+/* 全部恢复成 gimbal_config.h 的值。里面有中值、软限位，闭环时返回 HAL_BUSY */
+HAL_StatusTypeDef Gimbal_ResetParams(void);
+/* 一个轴（0 yaw，1 pitch）的 8 个波形通道，在 Gimbal_Update 之后调。电流的正方向和角度一致：
+   0 指令角  1 实际角  2 斜坡目标角（度，本模式的坐标系；无力时三个都是编码器角）
+   3 目标角速度  4 实际角速度（°/s）
+   5 输出电流（A，限幅以后、发给电机的）
+   6 前馈电流合计（A，输出电流 − 速度环输出：加速度、重力、摩擦前馈加起来；总电流顶到限幅时只剩限幅后的差）
+   7 速度环 I 项（A）：匀速或停住时它还剩多少，前馈大致就差多少（停住时混着静摩擦） */
+void Gimbal_GetWave(uint8_t axis_index, float ch[8]);
+
 #endif /* GIMBAL_H */

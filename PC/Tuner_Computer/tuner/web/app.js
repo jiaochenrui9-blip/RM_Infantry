@@ -19,6 +19,7 @@ const ICON = {
   lock: '<svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
   unlock: '<svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1"/></svg>',
 };
+const MODES = [[0, "无力"], [1, "编码器"], [2, "IMU"]];
 const KINDS = [[1, "阶跃"], [2, "方波"], [3, "正弦"]];
 const SPANS = [[1000, "1 s"], [2000, "2 s"], [5000, "5 s"], [10000, "10 s"], [30000, "30 s"]];
 const HINTS = {
@@ -29,7 +30,7 @@ const HINTS = {
 
 const S = {
   meta: null, ws: null,
-  connected: false, sim: false, estop: false, modeled: null,
+  connected: false, estop: false, mode: 0, waveErr: "",
   rows: new Map(), tab: store.get("tab", "yaw"),
   group: store.get("group", 0), axis: store.get("axis", 0), kind: store.get("kind", 1),
   link: null, test: null, lastTest: null, sweep: [], req: 1, logs: [], chips: [],
@@ -55,6 +56,8 @@ function fmtP(v, p) {
 const current = (r) => r.staged ?? r.car ?? r.cfg;
 const isDirty = (r) => r.staged !== null && !eq(r.staged, r.car);
 const isLocked = (r) => !!r.p.lock && !r.unlocked;
+const isFrozen = (r) => isLocked(r) || r.state === "missing";      // 改不了：锁着，或者车端没有这个参数
+const testActive = () => S.test?.state === "running" || S.test?.state === "sent";
 const groupTitle = (key) => S.meta.groups.find((g) => g[0] === key)?.[1] ?? key;
 const label = (r) => `${groupTitle(r.p.group)} · ${r.p.sub} ${r.p.name}`;
 const stamp = () => {
@@ -144,6 +147,7 @@ function onMessage(m) {
     case "param": onParam(m); break;
     case "ack": onAck(m); break;
     case "guard": onGuard(m); break;
+    case "notice": notice(m.title, m.text); break;
     case "defines": $("diff-code").textContent = m.text || "（没有选中的参数）"; break;
     case "log": log(m.level, m.text); break;
     case "error": log("error", m.text); break;
@@ -165,6 +169,7 @@ function onHello(m) {
     row.cfg = m.config[p.macro]?.value ?? null;
   }
   if (!m.groups.some((g) => g[0] === S.tab)) S.tab = m.groups[0][0];
+  seg($("mode"), MODES, S.mode, (mode) => send({ t: "mode", mode }));
   seg($("param-tabs"), m.groups, S.tab, (key) => { S.tab = key; store.set("tab", key); markSeg($("param-tabs"), key); renderParams(); });
   seg($("wave-tabs"), m.wave_groups.map((g) => [g.id, g.name]), S.group, (gid) => selectGroup(Number(gid)));
   seg($("span-tabs"), SPANS, scope.span, (ms) => { scope.setSpan(Number(ms)); store.set("span", Number(ms)); });
@@ -253,9 +258,9 @@ function paintRow(row) {
   const dirty = isDirty(row);
   d.root.classList.toggle("dirty", dirty);
   d.root.classList.toggle("failed", row.state === "fail");
-  d.root.classList.toggle("locked", isLocked(row));
+  d.root.classList.toggle("locked", isFrozen(row));
   if (document.activeElement !== d.input) d.input.value = fmtP(current(row), p);
-  d.input.readOnly = isLocked(row);
+  d.input.readOnly = isFrozen(row);
   d.input.classList.toggle("invalid", row.invalid);
   d.input.title = row.invalid ? `范围 ${fmtP(p.lo, p)} ~ ${fmtP(p.hi, p)}` : "";
 
@@ -274,7 +279,6 @@ function paintRow(row) {
     b.title = `config.h 里是 ${fmtP(row.cfg, p)}`;
     d.badges.append(b);
   }
-  if (S.sim && S.modeled && !S.modeled.includes(p.pid)) d.badges.append(el("span", "badge", "仿真未建模"));
 
   if (d.lock) {
     d.lock.classList.toggle("confirm", !!row.lockConfirm);
@@ -296,7 +300,7 @@ function paintRow(row) {
 }
 
 function onType(row) {
-  if (isLocked(row)) return;
+  if (isFrozen(row)) return;
   const txt = row.dom.input.value.trim();
   const v = Number(txt);
   const ok = txt !== "" && Number.isFinite(v) && v >= row.p.lo - 1e-9 && v <= row.p.hi + 1e-9;
@@ -308,6 +312,7 @@ function onType(row) {
 }
 
 function nudge(row, k) {
+  if (row.state === "missing") return;
   if (isLocked(row)) { toggleLock(row); return; }
   const p = row.p;
   const base = current(row) ?? (p.lo + p.hi) / 2;
@@ -324,7 +329,7 @@ function nudge(row, k) {
 
 function commit(row) {
   clearTimeout(row.timer);
-  if (row.invalid || row.staged === null || isLocked(row)) return;
+  if (row.invalid || row.staged === null || isFrozen(row)) return;
   if (!S.connected) { log("warn", "还没连接，改动先留在界面上（橙色）"); return; }
   if (!isDirty(row)) { row.staged = null; paintRow(row); updateFoot(); return; }
   row.state = "pending";
@@ -348,24 +353,20 @@ function toggleLock(row) {
 function onParam(m) {
   const row = S.rows.get(m.id);
   if (!row) return;
-  if (m.value !== null && m.value !== undefined) row.car = m.value;
-  if (m.state === "ok") {
-    if (row.staged !== null && eq(row.staged, row.car)) {
-      row.staged = null;
-      if (row.state === "pending") {
-        row.state = "ok";
-        setTimeout(() => { if (row.state === "ok") { row.state = ""; paintRow(row); } }, 1500);
-      }
-    } else if (row.state === "pending") {
-      row.state = "";
-    }
-    if (row.state === "missing" || row.state === "fail") row.state = "";
+  if (m.value !== null) row.car = m.value;
+  if (row.staged !== null && eq(row.staged, row.car)) row.staged = null;
+  if (m.state === "ok") {                 // 这次写成了
+    row.state = "ok";
+    setTimeout(() => { if (row.state === "ok") { row.state = ""; paintRow(row); } }, 1500);
   } else if (m.state === "fail") {
     row.state = "fail";
-    row.reason = m.reason || "失败";
-    log("warn", `${label(row)} 没改成：${row.reason}`);
+    row.reason = m.reason;
+    log("warn", `${label(row)} 没改成：${m.reason}`);
   } else if (m.state === "missing") {
     row.state = "missing";
+    row.staged = null;
+  } else if (row.state === "missing" || (row.state === "fail" && row.staged === null)) {
+    row.state = "";                       // value：读到的值，或者前一次写的回应
   }
   paintRow(row);
   updateFoot();
@@ -374,7 +375,7 @@ function onParam(m) {
 }
 
 function dirtyRows() {
-  return [...S.rows.values()].filter((r) => isDirty(r) && !r.invalid && !isLocked(r));
+  return [...S.rows.values()].filter((r) => isDirty(r) && !r.invalid && !isFrozen(r));
 }
 
 function updateFoot() {
@@ -396,6 +397,7 @@ function updateFoot() {
 function selectGroup(gid, sendCmd = true) {
   const g = S.meta.wave_groups.find((x) => x.id === gid) ?? S.meta.wave_groups[0];
   S.group = g.id;
+  S.waveErr = "";
   store.set("group", g.id);
   markSeg($("wave-tabs"), g.id);
   scope.setChannels(g.ch);
@@ -494,6 +496,18 @@ function exStatus(text, bad = false) {
   s.classList.toggle("bad", bad);
 }
 
+// 停住的角加上幅值会不会走出软限位，会就说清能走多少。只有指令和软限位同一个坐标系的轴有 limits；
+// 正在发激励时指令不是停住的角，不判。车端也会查，这里是为了把数说出来
+function limitProblem(ax, amp) {
+  if (!ax.limits || !S.mode || ax.group !== S.group || !scope.n || testActive()) return "";
+  const [lo, hi] = ax.limits.map((pid) => { const r = S.rows.get(pid); return r.car ?? r.cfg; });
+  const hold = scope.latest(ax.cmd), up = hi - hold, down = hold - lo, both = Math.min(up, down);
+  if (S.kind === 1 ? amp <= up && -amp <= down : Math.abs(amp) <= both) return "";
+  const u = (v) => Math.max(0, Math.floor(v * 10) / 10).toFixed(1);
+  return `会走出软限位 ${lo.toFixed(1)}° ~ ${hi.toFixed(1)}°：现在停在 ${hold.toFixed(1)}°，` +
+    (S.kind === 1 ? `往上最多 ${u(up)}°，往下最多 ${u(down)}°` : `两边都走，幅值最多 ${u(both)}°`);
+}
+
 function sendExcite() {
   if (!S.connected) { exStatus("还没连接", true); return; }
   if (S.estop) { exStatus("急停中，先解除急停", true); return; }
@@ -502,6 +516,8 @@ function sendExcite() {
   if (!Number.isFinite(amp) || amp === 0) { exStatus("幅值不能是 0", true); return; }
   if (S.kind !== 1 && !(freq > 0)) { exStatus("频率要大于 0", true); return; }
   if (!(dur >= 100 && dur <= 60000)) { exStatus("时长在 100 ~ 60000 ms 之间", true); return; }
+  const beyond = limitProblem(ax, amp);
+  if (beyond) { exStatus(beyond, true); return; }
   store.set(`amp.${ax.id}`, amp);
   store.set("freq", freq);
   store.set("dur", dur);
@@ -535,10 +551,16 @@ function onAck(m) {
     }
   } else if (m.what === "excite_stop") {
     exStatus(m.ok ? "已停止" : `停止没确认：${m.reason}`, !m.ok);
+  } else if (m.what === "mode") {
+    if (!m.ok) notice(m.mode ? "云台没使能" : "没切到无力，按 Esc 急停", m.reason);
   } else if (m.what === "reset_default") {
-    log(m.ok ? "info" : "warn", m.ok ? "车端已恢复默认值" : `恢复默认没成功：${m.reason}`);
-  } else if (m.what === "wave" && !m.ok) {
-    log("warn", `切换波形组没确认：${m.reason}`);
+    if (m.ok) log("info", "车端已恢复默认值");
+    else notice("恢复默认没成功", m.reason);
+  } else if (m.what === "get_all") {
+    log(m.ok ? "info" : "warn", m.ok ? "参数读完了" : `读参数没成功：${m.reason}`);
+  } else if (m.what === "wave") {
+    S.waveErr = m.ok ? "" : m.reason;
+    if (!m.ok) log("warn", `切换波形组没成功：${m.reason}`);
   } else if ((m.what === "estop" || m.what === "estop_release") && !m.ok) {
     log("error", `${m.what === "estop" ? "急停" : "解除急停"}没得到车端确认：${m.reason}`);
   }
@@ -643,25 +665,30 @@ function onPorts(list) {
 
 function onState(m) {
   const was = S.connected;
+  const relaxed = S.mode !== 0 && m.mode === 0;
+  if (m.mode !== 0 && S.mode === 0) $("banner").hidden = true;    // 使能成了，上次没使能的原因不用留着
   S.connected = m.connected;
-  S.sim = m.sim;
   S.estop = m.estop;
-  S.modeled = m.modeled;
+  S.mode = m.mode;
   $("guard").checked = m.guard;
+  markSeg($("mode"), m.mode);
+  for (const b of $("mode").children) b.disabled = !m.connected;
   const c = $("connect");
   c.textContent = m.connected ? "断开" : "连接";
   c.classList.toggle("on", m.connected);
-  $("port").disabled = $("baud").disabled = $("refresh").disabled = m.connected;
-  if (m.estop && S.test && (S.test.state === "running" || S.test.state === "sent")) {
+  $("port").disabled = m.connected;
+  document.body.classList.toggle("connected", m.connected);
+  if ((m.estop || relaxed) && testActive()) {
     clearTimeout(S.test.timer);
     S.test.state = "stopped";
-    exStatus("急停了，这次不分析");
+    exStatus(m.estop ? "急停了，这次不分析" : "云台无力了，这次不分析");
   }
   const es = $("estop");
   es.replaceChildren(document.createTextNode(m.estop ? "解除急停" : "急停"));
   if (!m.estop) es.append(el("kbd", "", "Esc"));
   es.className = m.estop ? "btn release" : "btn danger";
   if (m.connected !== was) {
+    S.waveErr = "";
     scope.clear();
     for (const r of S.rows.values()) { r.car = null; if (r.state !== "") r.state = ""; }
   }
@@ -672,7 +699,7 @@ function onState(m) {
     $("st-peer").lastChild.textContent = "车载端";
     $("st-car").lastChild.textContent = "主控";
     for (const id of ["st-rssi", "st-rtt", "st-wave", "st-loss"]) $(id).textContent = "—";
-    if (S.test?.state === "running" || S.test?.state === "sent") { clearTimeout(S.test.timer); S.test.state = "stopped"; exStatus("连接断了"); }
+    if (testActive()) { clearTimeout(S.test.timer); S.test.state = "stopped"; exStatus("连接断了"); }
   }
   for (const r of S.rows.values()) paintRow(r);
   updateFoot();
@@ -693,23 +720,24 @@ function onLink(m) {
   $("st-wave").textContent = m.wave_hz ? `${m.wave_hz} Hz` : "—";
   $("st-loss").textContent = m.wave_hz ? `${m.wave_loss.toFixed(1)}%` : "—";
   $("st-loss-wrap").classList.toggle("bad", m.wave_loss > 5);
-  $("st-loss-wrap").title = `按车端时间戳算的丢帧率（最近 2 s）\n串口收到 ${m.rx_ok} 帧，校验错 ${m.rx_err} 次`;
+  $("st-loss-wrap").title = `按车端时间戳算的波形丢帧率（最近 2 s）\n串口收到 ${m.rx_ok} 帧，校验错 ${m.rx_err} 次`;
+}
+
+// 示波器上方的横幅。undo 给了就多一个“撤回这次修改”
+function notice(title, text, undo = null) {
+  $("banner-title").textContent = title;
+  $("banner-text").textContent = text;
+  $("banner-undo").hidden = !undo;
+  $("banner-undo").onclick = () => { undo(); $("banner").hidden = true; };
+  $("banner").hidden = false;
+  log("warn", `${title}：${text}`);
 }
 
 function onGuard(m) {
   const row = m.change ? S.rows.get(m.change.id) : null;
-  $("banner-title").textContent = "振荡保护已急停";
-  $("banner-text").textContent = m.reason + (row ? `。最近一次修改（${m.change.ago} s 前）：${label(row)} ` +
-    `${fmtP(m.change.old, row.p) || "—"} → ${fmtP(m.change.new, row.p)}` : "");
-  const undo = $("banner-undo");
-  undo.hidden = !(row && m.change.old !== null);
-  undo.onclick = () => {
-    row.staged = m.change.old;
-    commit(row);
-    $("banner").hidden = true;
-  };
-  $("banner").hidden = false;
-  log("warn", `振荡保护触发：${m.reason}`);
+  notice("振荡保护已急停", m.reason + (row ? `。最近一次修改（${m.change.ago} s 前）：${label(row)} ` +
+    `${fmtP(m.change.old, row.p) || "—"} → ${fmtP(m.change.new, row.p)}` : ""),
+    row && m.change.old !== null ? () => { row.staged = m.change.old; commit(row); } : null);
 }
 
 // ---------------------------------------------------------------- 对比 config.h、预设
@@ -769,7 +797,10 @@ async function importPreset(file) {
     if (!(r.p.macro in data)) continue;
     const v = Number(data[r.p.macro]);
     if (!Number.isFinite(v) || v < r.p.lo || v > r.p.hi) { skipped.push(`${r.p.macro}（超范围）`); continue; }
-    if (isLocked(r)) { if (!eq(v, r.car ?? r.cfg)) skipped.push(`${r.p.macro}（${r.p.lock}，没解锁）`); continue; }
+    if (isFrozen(r)) {
+      if (!eq(v, r.car ?? r.cfg)) skipped.push(`${r.p.macro}（${r.state === "missing" ? "车端没有" : `${r.p.lock}，没解锁`}）`);
+      continue;
+    }
     if (eq(v, r.car)) continue;
     r.staged = v;
     n++;
@@ -784,7 +815,7 @@ async function importPreset(file) {
 function estopNow() {
   if (!S.connected) return;
   send({ t: "estop" });
-  if (S.test && (S.test.state === "running" || S.test.state === "sent")) {
+  if (testActive()) {
     clearTimeout(S.test.timer);
     S.test.state = "stopped";
     exStatus("已急停");
@@ -792,12 +823,9 @@ function estopNow() {
   log("warn", "已发急停");
 }
 
-$("estop").onclick = async () => {
-  if (!S.connected) return;
-  if (!S.estop) { estopNow(); return; }
-  if (await confirmDlg("解除急停？", "车端回到闭环，云台从当前位置开始保持。确认车周围安全再解除。", "解除急停")) {
-    send({ t: "estop", release: true });
-  }
+$("estop").onclick = () => {
+  if (S.estop) send({ t: "estop", release: true });      // 解除以后还是无力，要重新使能，所以不用再确认
+  else estopNow();
 };
 $("connect").onclick = () => {
   if (S.connected) { send({ t: "disconnect" }); return; }
@@ -835,7 +863,7 @@ $("more-menu").onclick = async (e) => {
   else if (act === "import") $("import-file").click();
   else if (act === "reset") {
     if (!S.connected) { log("warn", "还没连接"); return; }
-    if (await confirmDlg("车端恢复默认值？", "车端所有参数回到固件编译时的值（config.h），运行中改过的都会丢掉。", "恢复默认")) {
+    if (await confirmDlg("车端恢复默认值？", "车端所有参数回到固件编译时的值，运行中改过的都会丢掉。云台要在「无力」。", "恢复默认")) {
       send({ t: "reset_default" });
     }
   }
@@ -908,8 +936,9 @@ setInterval(() => {
     $("empty-title").textContent = "等波形数据…";
     $("empty-text").textContent = !l?.bridge ? "串口开了，还没收到发射端 ESP32 的链路状态：波特率、串口选对了吗"
       : !l.bridge.peer ? "发射端在线，车载端 ESP32 没连上：车上通电了吗，信道一致吗"
-        : !l.car_alive ? "车载端在线，主控没发数据：STM32 接好了吗，在发这一组波形吗"
-          : "主控在线，但没发这一组波形";
+        : !l.car_alive ? "车载端在线，主控没回话：C 板上电了吗，它和车载端 ESP32 的串口接对了吗"
+          : l.tuner_ok === false ? "主控在线，但不回调参帧：C 板烧的固件里有 App/tuner 吗"
+            : S.waveErr || "主控在线，正在开波形";
   } else {
     empty.hidden = true;
   }

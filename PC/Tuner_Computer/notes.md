@@ -1,50 +1,59 @@
 # Tuner_Computer 无线调参上位机笔记
 
-> 用法、界面、STM32 端约定都在 README.md，这里记进度和注意事项。
+> 用法、界面、C 板怎么回应都在 README.md，这里记进度和注意事项。C 板那头（`App/tuner`）和上板步骤在 `Gimbal/Gimbal_test_JM/notes.md`「在线调参」。
 
-## 当前进度（2026-11-26，v2.0.0）
+## 当前进度（2026-12-22，v2.1.0：C 板接上了，在车上使能调过参数）
 
-- 上位机推翻重写：Python 本地服务（只依赖 pyserial）+ 网页界面，用 Edge 的应用模式开成独立窗口，关窗口程序退出。第一版的 Tkinter 界面（app.py、oscilloscope.py、transport.py、params_def.py）删了。
-- 只改了上位机：两块 ESP32 的固件、`firmware/common/rm_tuner_protocol.h`、STM32 工程都没动，收发的帧和第一版逐字节一样。
-- 模块：`protocol.py` 帧和 CRC（查表），拆帧出错后从下一个字节重新找帧头（第一版会把紧跟在假 SOF 后面的真帧吞掉）；`params.py` 参数表、波形组、激励对象，config 头的值运行时从工程源码读，不再在 Python 里抄一份；`link.py` 串口收发、心跳 RTT、写参数等车端回应（200 ms 重发，最多 3 次）、急停 60 ms 连发直到应答、按车端时间戳算丢帧；`sim.py` 离线仿真车；`server.py` HTTP + WebSocket、波形 60 Hz 打包成二进制推给界面、振荡保护；`web/` 界面（示波器 `scope.js`、响应分析 `metrics.js`）。
-- `dist/RM-Tuner.exe` 重新打包（9.8 MB），界面文件和 4 个 config 头的快照打在里面。
+C 板端写好了（`Gimbal_test_JM` 的 `App/tuner`），走 `Wireless/ESP-NOW` 那一对板子，和 RM-Link 共用。能读写云台 31 个参数、看 yaw / pitch 波形、发激励。先在电脑上测过；当晚接真的 ESP32 和车，使能调了约十分钟没发现问题，急停、拔线、关页面这几条保护在车上还没有记录。
 
-## 2026-11-28 急停改成 ESTOP 0x0002
+上位机改的：
 
-- 命令码和 RM-Link 合成一张表（见 ESP-NOW/notes.md），急停从 `SYS_CTRL` action 4 换成 `ESTOP 0x0002`（`u8 active, u8 reason`，和 RM-Link 同一布局）：头文件三份同步加 `RMT_CMD_ESTOP`、`rmt_estop_t`，删 `RMT_SYS_EMERGENCY_STOP`；`protocol.py`、`link.py` 的 `estop()`、`sim.py` 跟着改；README「车端约定」改了。
-- 测试加了一项：心跳、急停、链路状态的命令码和长度和 `Upper_Computer/firmware/common/rm_link_protocol.h` 对照；端到端测试加了解除急停。`python tests/test_tuner.py` 13 项过；头文件 gcc -Wall -Wextra 0 警告。
-- `dist/RM-Tuner.exe` 没重新打包，里面还是发 SYS_CTRL 4 的旧版，要跑 `build_exe.bat` 重打。车载 ESP32 演示固件本来就不处理急停，没动。
+- 参数：config 头改读 Gimbal_test_JM 的（原来是 RS05 版）；加 pitch 摩擦前馈两个（0x020C、0x020D），一共 64 个；C 板没有的界面标「车端没有」。
+- 云台使能：调参时没有 RM-Link 的控制帧，C 板的 robot_cmd 一直给无力，所以加了 `SYS_CTRL` action 5，顶栏多一组「无力 / 编码器 / IMU」。亮哪个以车端为准：ACK 成功才算使能，心跳的 state 说无力就跟着退；反过来这边是无力、心跳却说在闭环（ACK 全丢了，或者上一次连接留下的），就发一次让它退出。
+- 最后一个页面断开（关窗口、刷新）马上让云台无力：程序为了容忍刷新，页面断开 5 s 才退出，这段时间云台使着力却没有急停按钮。
+- 波形改收 `WAVE_BATCH 0x0408`（一帧 5 个采样）：一帧一个采样在 1 Mbps 下装不下。丢帧率按帧间隔的中位数算，比实际采样周期变了（500 → 250 Hz）不用改上位机。
+- 链路：急停最多重发 6 → 17 次（约 1 s）；写参数只认值相同的 `PARAM_VALUE` 才算写成，连着改几次时上一次的回应不会顶掉后一次；读全部收到 ACK 以后逐个补问没到的；有心跳没波形超过 1 s 就自己重新开波形、重读参数（刚连上、主控复位过、心跳断过都走这一条）。心跳 250 → 100 ms，因为 C 板拿它判断上位机在不在（500 ms）。
+- 激励会走出 pitch 软限位的，发之前就拦下并说清最多能走多少；C 板也查，界面查是为了把数说出来。
+- 解除急停不再弹确认：解除以后还是无力，要另外点使能。
+- 仿真车照 JM 版的固件重写，去掉底盘、发射、恒温（C 板没接，留着反而看不出车上是什么样）。
+- 顶栏窄了先缩串口框，连上以后藏波特率和刷新：加了使能那组以后，1600 px 宽的窗口里急停按钮会被挤出去。
 
-## 2026-11-29 更换上位机图标并重新打包
+测试（都过）：
 
-- 新增多分辨率透明圆角图标 `tuner/web/favicon.ico`（256/128/64/48/32/16），`build_exe.bat` 增加 `--icon "tuner\web\favicon.ico"`，`tuner/web/index.html` 的 `<link rel="icon">` 同步指向 `favicon.ico`。
-- 重新打包 `dist/RM-Tuner.exe`（同时包含 2026-11-28 的 `ESTOP 0x0002` 改动）。
-
-## 已验证（都在电脑上，没接 ESP32 和车）
-
-- `python tests/test_tuner.py` 12 项过，`node --test tests/test_metrics.mjs` 5 项过。
-- 浏览器里连离线仿真：500 Hz 波形；yaw 10° 阶跃斜坡用时 198 ms（100°/s、1000°/s² 的梯形算出来是 200 ms），超调 0.87°；pitch 5° 阶跃；3 Hz、10° 正弦增益 0.733、相位 −113°（这个幅值超过斜坡限速，测到的主要是斜坡，界面会提示）；yaw 速度环 Kp 改成 0.03 后一次阶跃触发振荡保护（800 ms 换向 5 次），横幅给出最近的修改并能撤回；解除急停要确认；和 config.h 对比生成的 `#define` 列位置、后缀和原行一致；深浅色；1366×768。
-- 性能：示波器每帧绘制约 1 ms（8 通道、每通道 5000 点，min/max 抽点）；后台进程跑仿真（1 kHz）加 500 Hz 波形约占一个核的 11%，内存 33 MB。
-- exe：放在 `dist/` 里运行能读到工程源码的 config 头；双击后开 Edge 应用窗口，最后一个页面断开约 4 s 后程序退出。
+- `test_tuner.py` 21 项；`test_metrics.mjs` 5 项。
+- `test_firmware.py` 16 项（新加）：把 Gimbal_test_JM 从 robot.c 往下的真代码编成 DLL，和 RM-Tuner 的收发代码、仿真车对打。故意改坏固件 10 种都抓到：心跳超时改成 5 s、急停时许使能、发送缓冲不换块、改 Ki 不缩放积分、参数上限不一致、`Tuner_Update` 挪到 `Gimbal_SetCmd` 后面、使能时目标取 0、心跳 state 照控制帧报、软限位只查一头、波形时间戳晚一拍。
+- 内置浏览器里接离线仿真走过一遍：使能、yaw 10° 和 pitch 5° 阶跃、软限位拦截、没使能时发激励的提示、标定量锁、急停和解除、yaw 速度环 Kp 0.05 触发振荡保护并撤回、断开重连、刷新页面后参数还在；窗口宽 1584 / 1366 / 1280 急停都露着。
+- `dist/RM-Tuner.exe` 重新打包了。
 
 ## 没验证 / 下一步
 
-- 接真的发射端 ESP32：打开串口时 DTR / RTS 设成无效能不能避免 DevKit 复位；链路状态、RSSI 显示。
-- STM32 端（C 板云台 + 发射、F405 底盘）的协议处理还没写，按 README「车端要照着实现的约定」做。
-- ESP-NOW 默认 1 Mbps 速率下一秒能发多少帧要实测。波形一帧一个采样，频率上不去就得在协议里加一帧多个采样（要改固件，这一版没做）。
-- 车载 ESP32 透传模式下会替 STM32 回心跳（state 0）；默认 `PEER_MAC` 是广播，没有 MAC 层应答和重传。上位机已经绕开（「主控」状态看数据帧、应用层重发），固件要不要改以后再定。
-
-## 这一版定下的约定（STM32 端照做）
-
-- 波形组 0~4 各 8 个通道的顺序（README 表格），通道 0 指令、1 实际值。
-- 改 Ki 时误差积分乘 Ki旧 / Ki新，Ki旧为 0 时清零（`PID.c` 存的是误差积分，输出时才乘 Ki）。
-- 激励在当前指令上叠加，阶跃保持 `duration_ms` 后回原值；急停中拒绝激励（`READONLY`）。
-- 急停：2026-11-28 从 `SYS_CTRL` action 4 改成独立的 `ESTOP 0x0002`（和 RM-Link 共用），active 1 进入急停（无力并锁住），0 解除（目标从当前位置开始）。
-- 心跳 state：0 正常、2 无力。
+1. 上板步骤剩第 3、4 步（保护、2° 阶跃），见 `Gimbal_test_JM/notes.md`「在线调参」。使能之前先看丢帧率和往返：车端 ESP32 信号弱，桥端要放近（`Wireless/ESP-NOW/notes.md` 最后一节）。
+2. 空口带宽：波形那一路按 1 Mbps 估占空口约 27%（182 B 的包加前导、应答、退避约 2.7 ms，每秒 100 个），没实测。丢帧多就把 `tuner.c` 的 `TUNER_WAVE_PERIOD` 改成 4（250 Hz），上位机不用改；还不行再提空口速率（`Wireless/ESP-NOW/notes.md`）。
+3. 振荡保护要等波形传回来才判得出，从开始振到急停生效的延时没量过。
+4. 打开串口时 DTR / RTS 设成无效：`link_watch.py` 同样的开法，11-28 在车端那块板上没有复位；桥端没专门看过，真复位了它会自己认回车端，只是刚连上那一下没数据。
+5. 底盘、发射、IMU 恒温：界面上的参数和波形组留着，C 板没接，要用时再加。
 
 ## 注意事项
 
-- 仿真车只用来看界面和趋势：控制律照搬固件，被控对象是凑的——yaw 两惯量（电机 0.004、炮头 0.018 kg·m²，共振 7 Hz，ζ 0.3），pitch 两惯量加 0.6° 间隙和 0.40 A 重力（10 Hz，ζ 0.2）。IMU 隔着软连接反馈，ζ ≤ 0.25 时 yaw 不管 Kp 多小都振、ζ ≥ 0.3 又很难振，这组数是为了让 config 里的增益稳、yaw 0.02 / pitch 0.013 振凑出来的，数值不代表真车。
+- 参数表有两份：`tuner/params.py` 和 `gimbal.c` 的 `gimbal_params`，ID、范围、默认值要一致，`test_firmware.py` 会对。加一个参数要改：这两处，三份 `rm_tuner_protocol.h` 的 `RMT_P_*`（三份内容要一样，`test_tuner.py` 会对）。
+- 改了 `App/tuner`、`gimbal.c`、`robot_cmd.c`、`pc_link` 以后跑 `test_firmware.py`（约 8 s）。它按 `Gimbal_test_JM/CMakeLists.txt` 找源文件，工程里加文件不用改测试；新用到的 HAL 函数要在 `tests/fw/fake.c` 里补假的。
+- 仿真车只用来看界面和趋势，参数怎么来的见 README「离线仿真」。
+- 仿真车和真固件逐点比波形时，yaw 在 ±180° 附近电流会差约 0.04 A：单精度的角度在那里一格约 1.5e-5°，几格舍入除两次 dt 变成加速度，再经加速度前馈放大出来的，不是逻辑差（3° 附近只差 0.005 A）。测试的容差按这个定。
 - 正弦测云台时，峰值速度 2πfA 或峰值加速度 (2πf)²A 超过斜坡上限，指令会被削成三角波。
 - 页面断线后每秒自动重连同一个端口：只要还有页面开着（包括调试用的浏览器标签），程序就不会退出。
-- 根目录 notes.md 里 2026-11-26 关于 Tuner_Computer 的那条还是第一版的描述（写的 59 项），这次没动根目录。
+- 串口一次只能一个程序开，RM-Link 开着时 RM-Tuner 打不开。C 板那头另有一道：RM-Link 的控制帧一到，调参就退出。
+
+## 2026-11-26 v2.0.0：上位机推翻重写
+
+- Python 本地服务（只依赖 pyserial）+ 网页界面，用 Edge 的应用模式开成独立窗口，关窗口程序退出。第一版的 Tkinter 界面（app.py、oscilloscope.py、transport.py、params_def.py）删了。
+- 拆帧出错后从下一个字节重新找帧头（第一版会把紧跟在假 SOF 后面的真帧吞掉）；config 头的值运行时从工程源码读，不再在 Python 里抄一份。
+- 性能：示波器每帧绘制约 1 ms（8 通道、每通道 5000 点，min/max 抽点）；后台进程跑仿真（1 kHz）加 500 Hz 波形约占一个核的 11%，内存 33 MB。
+- exe：放在 `dist/` 里运行能读到工程源码的 config 头；双击后开 Edge 应用窗口，最后一个页面断开约 5 s 后程序退出。
+
+## 2026-11-28 急停改成 ESTOP 0x0002
+
+- 命令码和 RM-Link 合成一张表（见 ESP-NOW/notes.md），急停从 `SYS_CTRL` action 4 换成 `ESTOP 0x0002`（`u8 active, u8 reason`，和 RM-Link 同一布局），action 4 作废。
+
+## 2026-11-29 更换上位机图标
+
+- 新增多分辨率透明圆角图标 `tuner/web/favicon.ico`（256/128/64/48/32/16），`build_exe.bat` 增加 `--icon "tuner\web\favicon.ico"`，`tuner/web/index.html` 的 `<link rel="icon">` 同步指向 `favicon.ico`。
