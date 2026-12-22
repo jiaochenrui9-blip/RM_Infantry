@@ -495,8 +495,13 @@ def print_frames_since(ocd, symbols, since, title):
 
 # ---------- 显示 ----------
 
+def wrap_deg_180(pos_rad):
+    """将连续多圈弧度换算为角度并回绕到 [-180°, +180°)，与 Math_WrapDeg180 一致。"""
+    return ((math.degrees(pos_rad) + 180.0) % 360.0) - 180.0
+
+
 HEADER = (f"{'tick':>9} {'id':>2} {'fb':>4} {'sa':>4} {'st':>3} {'Vbus':>6} {'temp':>5} {'fault':>5} {'wn':>2} "
-          f"{'mode':>5} | {'pos_rad':>9} {'vel':>5} | {'en':>2} {'cmd_A':>6} {'out_A':>6} {'dv':>2} | "
+          f"{'mode':>5} | {'pos_deg':>8} {'vel':>5} | {'en':>2} {'cmd_A':>6} {'out_A':>6} {'dv':>2} | "
           f"{'rx':>4} {'TEC':>3} {'REC':>3} {'LEC':>3}")
 
 
@@ -513,7 +518,7 @@ def print_line(s, header, stalled):
         mode = f"{CTRL_SHORT[ctrl]}/{'I' if inner else 'V'}"
     out = f"{s['out_a']:+6.3f}" if s["drv_enable"] else "--"
     print(f"{s['tick']:>9} {s['id']:>2} {age_cell(s, s['fb_tick']):>4} {age_cell(s, s['status_tick']):>4} {st:>3} "
-          f"{vbus:>6} {temp:>5} {fault:>5} {wn:>2} {mode:>5} | {s['pos']:+9.4f} {s['vel']:+5.1f} | "
+          f"{vbus:>6} {temp:>5} {fault:>5} {wn:>2} {mode:>5} | {wrap_deg_180(s['pos']):+8.2f} {s['vel']:+5.1f} | "
           f"{s['enable']:>2} {s['cmd_a']:+6.3f} {out:>6} {s['driving']:>2} | "
           f"{s['rx_count']:>4} {s['tec']:>3} {s['rec']:>3} {s['lec']:>3}"
           + ("  BUS-OFF" if s["boff"] else "") + ("  （uwTick 没涨：程序停住了）" if stalled else ""), flush=True)
@@ -591,7 +596,8 @@ def print_full(s):
               f"母线 {vbus:.2f} V；板温 {temp:.1f} ℃（没有 NTC 时是 0）")
     else:
         print("  还没收到过状态帧（0x380）")
-    print(f"  position_rad {s['pos']:+.4f}（{math.degrees(s['pos']):+.2f}°）   velocity_rad_s {s['vel']:+.1f}")
+    print(f"  pos_deg {wrap_deg_180(s['pos']):+.2f}°（回绕 -180~+180；原始 position_rad {s['pos']:+.4f}，{math.degrees(s['pos']):+.2f}°）   "
+          f"velocity_rad_s {s['vel']:+.1f}")
     print(f"  驱动里：enable {s['drv_enable']}、current_a {s['out_a']:+.3f} A（限流、限速以后，出力时实际发的）、"
           f"driving {s['driving']}、下一个 Sequence {s['sequence']}；"
           f"从状态帧存的故障 0x{s['fault']:04X}、警告 0x{s['warning']:02X}")

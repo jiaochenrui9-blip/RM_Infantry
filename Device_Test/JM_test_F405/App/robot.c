@@ -21,7 +21,7 @@
  * 发任意一帧，脚本的 scan、info、iq、clear 就是这样发的管理帧。
  */
 
-#define JM_TEST_NODE_ID             3U      /* 上电时测的节点号，运行中可经 jm_test_new_id 换（1~63） */
+#define JM_TEST_NODE_ID             2U      /* 上电时测的节点号，运行中可经 jm_test_new_id 换（1~63） */
 #define JM_TEST_NODE_ID_MAX         63U     /* 原生固件的节点号是 1~63 */
 #define JM_TEST_CURRENT_LIMIT_A     1.0f    /* jm_test_current_a 超过就限到这里（RS02 输出轴约 0.86 N·m），防手误 */
 /* 直接给电流没有速度环，空载会一直加速，实测能到约 20 rad/s。输出轴超过这个速度就给 0（不管哪个方向），
