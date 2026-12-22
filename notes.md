@@ -95,7 +95,8 @@ RM_Infantry/
 | CAN1（代码默认，待按接线确认） | GM6020 yaw | 1 | 0x205 | 0x1FE / 0 | 云台工程已用 |
 | CAN1（代码默认，待按接线确认） | GM6020 pitch | 2 | 0x206 | 0x1FE / 1 | 云台工程已用 |
 | CAN2（C 板版 Chassis_test 的默认）；F405_Project 是 CAN1（2026-11-11 按整车接线改好，见表下第一条） | M3508 ×4（底盘） | 1~4（1 前右、2 后右、3 后左、4 前左，2026-11-11 用户标的） | 0x201~0x204 | 0x200 / 0~3 | 底盘工程已用（2026-11-01） |
-| F405 CAN1（Chassis_JM；和 M3508 二选一，不能混接，见表下 JM 那条） | YHorizon-JM ×4（底盘，RS02 本体） | 节点 1~4（1 前右、2 前左、3 后左、4 后右，俯视逆时针；和 M3508 的电调 ID 排法不同） | 0x301~0x304（反馈）、0x381~0x384（状态） | 0x4C1~0x4C4（Iq）；0x201~0x204 管理帧（DISABLE、GET_FEEDBACK、GET_STATUS） | 代码写完、没上板（2026-12-13），见 Chassis_JM/notes.md |
+| F405 CAN1（Chassis_JM；和 M3508 二选一，不能混接，见表下 JM 那条） | YHorizon-JM ×4（底盘，RS02 本体） | 节点 1~4（4 前左、1 前右、2 后右、3 后左，俯视从左上到左下顺时针，2026-12-20 改，和 M3508 电调 ID 排法一致） | 0x301~0x304（反馈）、0x381~0x384（状态） | 0x4C1~0x4C4（Iq）；0x201~0x204 管理帧（DISABLE、GET_FEEDBACK、GET_STATUS） | 代码写完、没上板（2026-12-13），见 Chassis_JM/notes.md |
+| 云台板 CAN1（Gimbal_F405_JM、Gimbal_test_JM；和 0x110 同一路，和底盘 JM 不在一路，节点号不冲突） | YHorizon-JM ×2（云台，RS02 本体，1.8 双编码器） | 节点 2 yaw、1 pitch（2026-12-19 改，原来 yaw 1、pitch 2） | 0x302 / 0x301（反馈）、0x382 / 0x381（状态） | 0x4C2 / 0x4C1（Iq）；0x202 / 0x201 管理帧 | 代码写完，还没闭环过；底盘以后收 yaw 反馈要收 0x302 |
 | 两块板之间那路（两块板都默认 CAN1；云台板上和云台电机同一路。整车接线是 C 板 CAN1 ↔ F405 CAN2（2026-11-11 定），云台板代码就是 CAN1，F405_Project 2026-11-11 已改成 CAN2（C 板版 Chassis_test 还是 CAN1），见表下第一条） | 板间指令：云台板 → 底盘板 | — | — | 0x110，DLC 8，100 Hz（2026-11-21 从 1 kHz 降下来，见最后一节） | 代码在 Shared/Link/chassis_link。底盘板接收已写（2026-11-01）；云台板发送 `ChassisLink_SendCmd` 已写（2026-11-03，用户写第一版、Claude 按审查改好），主机测试通过，两板联调待做 |
 
 - **整车第一版接线（2026-11-11 用户定的；还没接）**：画成图了（设备级，只看链路）：[整车电源树](docs/整车电源树.svg)、[整车通讯图](docs/整车通讯图.svg)。接线、CAN 分配、电源方案改了，两张图要跟着改（SVG 是文本，坐标手写的）。
@@ -255,7 +256,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-12-07 | `Link/pc_link.c` 拆帧去掉 10 个状态的 enum 和 `pc_link_len`，只按已收字节数 `pc_link_pos` 拆：收齐 5 字节帧头校验 CRC8 和长度，收齐 len + 9 字节校验 CRC16；`PcLink_Resync` 改成在帧头后 4 字节里找 0xA5、memmove 到开头（不再递归喂回去）。行为、对外接口不变。只有 Gimbal_test_RS05 编了它 | Gimbal_test_RS05 ARM Debug 0 警告，FLASH 76392 → 76284 B，RAM 12128 → 12120 B；电脑上新旧两版喂同一串字节，每个字节后状态和结果都一致（定向 50 项、随机约 2.3 亿字节），8 种故意改坏的版本都报得出来；同日夜里烧了（发 CAR_STATUS 正常，和拆帧无关）；12-08 Pi_Bridge 1c 在板子上验了收帧：Pi 每 100 ms 发一帧心跳，61 s 609 帧全回（只收过干净的心跳帧，噪声、重同步只在电脑上验过） |
 | 2026-12-12 | 新增 `Shared/Devices/JM/jm.c/.h`：YHorizon-JM 驱动板原生协议的备用驱动，接口同 RS05，只用直接 Iq（设计见最后 JM 那节「原生备用驱动」）。`BSP/can_bus.h` 只改注释：过滤器分组加 JM（CAN1 组 3、CAN2 组 17）。Gimbal_test_RS05 编了 jm.c 但没调用（CMakeLists 同日后来加的，链接时裁掉） | jm.c 按 Gimbal_test_RS05 的编译选项单独编 ARM 0 警告，加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion -O2` 也是 0；Gimbal_test_RS05 改了 can_bus.h 以后全量重编 0 警告；主机仿真对资料包原样的原生 comm.c 87 项全过（`jm_test\tools\native_sim`）；Gimbal_test_RS05 加上 jm.c 后全量编 0 警告，`.bin` 和加之前逐字节相同；没上板 |
 | 2026-12-14 | 只改注释（仓库目录整理）：`Link/chassis_link.h` 两处原来写 `F405_Project`，改成「F405 的两个底盘工程」（第二处带上 Chassis_3508、Chassis_JM 两个名字，原来括号里的「RS05 那台车」去掉）。`Devices/BMI088/README.md` 讲 DRDY 的那句：`F405_Project` 改成 F405 的两个底盘工程，补上 Gimbal_test_JM、Gimbal_F405_JM 也用 EXTI。Shared 的代码别的没动；各工程引用 Shared 的相对路径统一成 `../../Shared`（见本节开头） | 11 个 ARM 工程整理前后各编一遍，0 警告，`.bin` 逐字节相同 |
-| 2026-12-17 | `Devices/BMI088` 重写（详见最后 12-17 那节）：对外只剩 Init / StartSample / IsSampleReady / GetSample 和两个 SPI 回调，删了阻塞读温度、`CalibrateGyro`、`SetGyroOffset` 等和两层拷贝；温度每 100 个样本接一段进 DMA 链（读失败时下一个样本接着读），`BMI088_Data_t` 只剩 `acc_g`、`gyro_dps`（不减零偏）、`temp_c`（最近一次读到的，无效时 NAN）；换算改成乘「整数 / 32768」，加速度计按手册公式（5461.3 LSB/g，原来用典型值 5460）。`BMI088_Status_t` 去掉 NULL / DATA / BUSY，其余数值不变。`Algorithm/Attitude.c/.h` 删了没人调的 `Attitude_CollectStartupAverage`。6 个工程的 ins、5 个工程的 USB、robot.c、main.c 跟着改 | 6 个 ARM 工程 0 警告，text 各少约 1.1~1.2 KB；HostTest、HostTest_RS05、CarSim 照旧全过；临时目录里接假 BMI088 的主机测试（驱动 792 项、两种 ins 23 + 18 项）全过；没烧、没上板 |
+| 2026-12-17 | `Devices/BMI088` 重写（详见最后 12-17 那节）：对外只剩 Init / StartSample / IsSampleReady / GetSample 和两个 SPI 回调，删了阻塞读温度、`CalibrateGyro`、`SetGyroOffset` 等和两层拷贝；温度每 100 个样本接一段进 DMA 链（读失败时下一个样本接着读），`BMI088_Data_t` 只剩 `acc_g`、`gyro_dps`（不减零偏）、`temp_c`（最近一次读到的，无效时 NAN）；换算改成乘「整数 / 32768」，加速度计按手册公式（5461.3 LSB/g，原来用典型值 5460）。`BMI088_Status_t` 去掉 NULL / DATA / BUSY，其余数值不变。`Algorithm/Attitude.c/.h` 删了没人调的 `Attitude_CollectStartupAverage`。6 个工程的 ins、5 个工程的 USB、robot.c、main.c 跟着改 | 6 个 ARM 工程 0 警告，text 各少约 1.2 KB；HostTest、HostTest_RS05、CarSim 照旧全过；临时目录里接假 BMI088 的主机测试（驱动 792 项、两种 ins 23 + 18 项）全过；F405 板上 Gimbal_F405_JM 读过：样本 998 Hz 一个不丢，温度每 100 个样本读一次，40 ℃ ±0.125 稳住；别的工程没烧 |
 | 2026-12-22 | `Devices/JM` 自动清指令超时故障（12-21 加的）那段改写，行为不变：“刚清过”从 `JM_Manager_t.clear_pending` 位图挪成 `JM_Motor_t.clear_sent`，占的是 `sequence` 后面的填充字节，结构体还是 32 B、已有字段偏移不变，读它的调试脚本不用改；重复的 GET_STATUS 并成一段，`JM_SendMotor` 恢复成 `hcan, motor, now_tick` 三个参数。注释补了 CLEAR_FAULT 和 GET_STATUS 为什么各占一轮：1.8 的 `comm.c` 清完故障调 `Comm_FlushRx` 清空接收队列，紧跟着的帧可能一起丢（看源码推断的，没上板验） | 新旧两版在主机上喂同一份随机激励（丢帧、邮箱满、中途切出力、tick 回绕），发出的 630 万帧、返回值、对外字段都相同；编 jm.c 的 7 个工程 ARM 0 警告，JM_C_ELRS 主机测试 89 项过；没烧，不用为它重烧。自动清本身还没有触发一次来验的记录，验法：1.8 的电机出力时让主控停在断点超过 50 ms 再放开，看 `fault` 到 0x0080 以后能不能自己回 0 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
@@ -1027,7 +1028,7 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
   - 游标余量：上位机不打印，RAM 里的采样被方向验证覆盖了，算不出来。
   - 装上云台以后标零。
 
-## 2026-12-17 BMI088 驱动精简：去掉阻塞读和拷贝，温度隔 100 个样本进一次 DMA 链（ARM 0 警告、主机上验过；没烧、没上板）
+## 2026-12-17 BMI088 驱动精简：去掉阻塞读和拷贝，温度隔 100 个样本进一次 DMA 链（ARM 0 警告、主机上验过；同日 F405 板上读过 Gimbal_F405_JM，别的工程没烧）
 
 先做了分析（下面「改之前的分析」），同日按它改了。
 
@@ -1056,7 +1057,28 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
     - 驱动 792 项（大多是逐个样本查读了几段）：初始化顺序和回读；同一颗芯片相邻两次写至少隔 1 ms（实测最短 1004 µs）；几种初始化失败；三段 DMA 的地址、长度、片选；ready 期间拒绝启动；正负数换算；温度换算（含手册表里的 85 ℃、−40 ℃ 和 0x80 无效）；读过温度后 99 个样本只有两段、温度是上次的，第 100 个再读，1000 个样本正好 2010 次 DMA；第一个样本的温度段启动失败时不 ready、下一个样本重读；DMA 启动失败、出错回调之后能恢复，温度没读成的话下一个样本接着读。
     - DRDY 版 ins 23 项、主循环版 ins 18 项：升温；温度无效时关加热，PID 不进 NAN；标定出的零偏；减零偏后绕 z 轴转 1 s 的角度；DRDY 握手；样本停 10 ms 不动、停 11 ms 关加热且 valid 置 0；恢复后第一个样本不积分。
     - 三组全过。故意改坏 6 处都能报出来：写完不等、不判 0x80、每个样本都读温度、温度段一启动就算读过（读失败就不重读了）、不判 NAN、样本停了不关加热。不判 NAN 那次，温度无效时标定照样往下计数，确认了 NAN 会让标定的温度检查放行。
-- 上板要看：`ins_init_status` 是 0；温度稳在 40 ℃（加热 PID 现在用的是样本里的温度）；DRDY 版 `period_us` 还是 1 ms 左右，每 100 个样本有一个 READY 晚 15~20 µs（估的）；VOFA 的 I0 现在是 yaw 角速度，标定完才有数。
+- 上板要看：`ins_init_status` 是 0；温度稳在 40 ℃（加热 PID 现在用的是样本里的温度）；DRDY 版 `period_us` 还是 1 ms 左右，每 100 个样本有一个 READY 晚 15~20 µs（估的）；VOFA 的 I0 现在是 yaw 角速度，标定完才有数。Gimbal_F405_JM 同日在 F405 板上读过，见下一小节。
+
+### 同日：F405 板上读过（Gimbal_F405_JM）
+
+- 烧的是 CLion 编的工作区版本：驱动是隔 100 个样本读温度那版，`ins_config.h` 的 Ki 是还没提交的 0.015。经 OpenOCD 读，不复位、不停核，固件没改。板上 flash 和 `build/Debug/Gimbal_F405_JM.elf` 导出的 .bin 逐字节相同（75956 B）。开始读时已经上电约 5 min，上电那一段没看到。
+- 读了两次：10 s（上电后 288 ~ 298 s）和 60 s（425 ~ 485 s）。下面是 60 s 那次：
+  - `ins_init_status` 0，`BMI088_IO_OK` 1；`valid` 一直是 1，标定计数 5000，零偏 (0.147, −0.136, 0.115) °/s。
+  - 样本 59903 个 / 60004 ms，998.3 个/s；按 DRDY 时刻（TIM2）每个 1001.69 µs，陀螺仪的 ODR 比 1 kHz 慢 0.17 %。
+  - 每个 DRDY 都出了样本，也都在下一个 DRDY 之前被取走。证据：按 DRDY 时刻数出的周期数比 TEMP_SKIP 数出的样本数少 1，在两头的误差以内。有 DRDY 被拒（上一个样本还没取走）或样本作废的话，前者会多出来。
+  - 温度读了 599 次，正好每 100 个样本一次，TEMP_SKIP 在 0 ~ 99 之间往下数。TEMP_RX 没出现过 0x80。读到的值变了 10 次，相邻两次至少隔 1203 ms，和寄存器每 1.28 s 更新、驱动最多晚 100 ms 读到对得上。
+  - 加热：actual 39.875 ~ 40.125 ℃（目标 ±1 LSB），out 0.66 ~ 0.71，CCR3 和 out 一致。10 s 那次 out 是 0.71 ~ 0.74，还在慢慢往下走。室温没量。按 0.68 算，每个加热电阻平均约 40 mW。
+  - acc 中位数 (−0.002, −0.002, 1.007) g，模 1.007 g（板子平放）。yaw 60 s 漂了 −0.095°（−0.0016 °/s）。开始读时 yaw 已经是 8.1°，分不清是之前动过板子，还是前几分钟漂的。
+  - 驱动状态按读到的比例 × 周期估：每个样本加速度计那段约 24 µs，陀螺仪那段约 23 µs，READY 到被取走约 5.5 µs。温度那段 60 s 里只撞上 1 次，估不出来，按前两段推应在 20 µs 左右。
+- 还没看的：
+  - 上电那一段（第一个样本就读温度、升温、到温后标定），要复位或重新上电才看得到。
+  - USB VOFA。
+  - 其余 5 个工程没烧。
+- 读法：脚本在临时目录（`%TEMP%\bmi088_work\f405_ins_watch.py`），没进仓库。
+  - 起一个 OpenOCD，只开 TCL 6666，不复位、不停核。地址用 `arm-none-eabi-nm` 从 ELF 取。
+  - ins.c、BMI088.c 的静态变量各自连在一起。一条 TCL 命令里 5 次 `read_memory` 读完一轮，约 100 轮/s。
+  - 样本数靠 TEMP_SKIP 还原：每个样本减 1，读温度那个从 0 跳回 99。两次读之间不到 100 个样本就不会数错。
+  - 一次读 10 个字要几百 µs，可能撞上 DMA 正在写 RX，所以原始数据用中位数。
 
 ### 改之前的分析
 

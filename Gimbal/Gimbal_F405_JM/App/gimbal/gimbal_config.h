@@ -13,31 +13,32 @@
 
 /* JM 的节点号（1~63，原生镜像下用 yfoc-host 或板上按键设，两个电机要不同）。电机接在哪路 CAN 在 robot.c 里选。
    别用 16：节点 16 的运控指令 ID 是 0x110，和板间帧相同。 */
-#define GIMBAL_YAW_CAN_ID              1U
-#define GIMBAL_PITCH_CAN_ID            2U
+#define GIMBAL_YAW_CAN_ID              2U
+#define GIMBAL_PITCH_CAN_ID            1U
 
-/* 方向（1 或 -1）：手转云台往正方向转时，角度和角速度都应变大，否则改成 -1。
-   JM 正转是从输出轴那面看逆时针（JM_test 在 RS02 上实测），和 RS05 相反；正方向由相线接法定，换了本体要用 JM_test 重核。
-   yaw：云台俯视逆时针转时，从输出轴那面看电机是逆时针（RS05 版因此取 -1），取 1。
-   pitch：从输出轴那面看，曲柄顺时针转是抬头，取 -1。pitch 是四连杆，曲柄过了最高点方向就反过来，只能用单调的一段。
-   两个都是按电机装法和 RS05 一样推的，待核。 */
-#define GIMBAL_YAW_DIRECTION           1
-#define GIMBAL_PITCH_DIRECTION         (-1)
+/* 方向（1 或 -1）：手转云台往正方向转时，编码器角和角速度都应变大，否则取反。
+   JM 正转是从输出轴那面看逆时针（JM_test 在 RS02 上实测）；正方向由相线接法和校准方向决定，换本体或重接线需重核。
+   yaw：电机逆时针转时云台俯视顺时针转，与逻辑正方向相反。
+   pitch：电机逆时针转时炮管抬头，与逻辑正方向同向；四连杆过最高点会反向，只用单调段。 */
+#define GIMBAL_YAW_DIRECTION           (-1)
+#define GIMBAL_PITCH_DIRECTION         1
 
 /* 中值：云台朝正前方 / 炮管水平时 JM 的角度读数（motor.position_rad，rad）。
    JM 的读数是输出轴连续多圈的，零点就是 yfoc-host 里标零的位置：标零时让云台朝正前方 / 炮管水平，中值就是 0。
-   没这样标就读出来填：编码器角 = 方向 × (读数 − 中值)，所以新中值 = 旧中值 + 方向 × 在基准位置读到的编码器角。 */
-#define GIMBAL_YAW_ZERO_RAD            0.0f      /* 待标定 */
-#define GIMBAL_PITCH_ZERO_RAD          0.0f      /* 待标定 */
+   没这样标就读出来填：编码器角 = 方向 × (读数 − 中值)，所以新中值 = 旧中值 + 方向 × 在基准位置读到的编码器角。
+   写的是折到 ±π 的值：差值本来就折到 ±180°，整圈不影响。
+   pitch 的“水平”按 IMU pitch 为 0 取（安装矩阵是单位阵，板子 x 轴沿炮管），车放在平地上。 */
+#define GIMBAL_YAW_ZERO_RAD            (-0.3801f)
+#define GIMBAL_PITCH_ZERO_RAD          (-0.3398f)
 
 /* 软限位（度，编码器角，编码器 / IMU 两个模式都按它限），在机械极限基础上往里留几度。
    yaw 能 360° 转时写 -180 / 180 就是不限位。IMU 模式下底盘带着云台顶在限位上转时，
    云台会超出软限位约“底盘角速度 / 角度环 Kp”度（Kp 8、30°/s 时约 4°），余量按这个留。
-   pitch：以水平为 0，机械最下 −34.9°、最上 +31.5°，各往里留 3° 多 */
+   pitch：以水平为 0，无力时手推到两头读的编码器角（电机角，不是炮管角）是最下 −13.88°、最上约 +8.81°，各往里留 3° */
 #define GIMBAL_YAW_MIN_DEG             (-180.0f)
 #define GIMBAL_YAW_MAX_DEG             (180.0f)  /* 360° 转时写 -180 / 180 就是不限位 */
-#define GIMBAL_PITCH_MIN_DEG           (-31.0f)
-#define GIMBAL_PITCH_MAX_DEG           (28.0f)
+#define GIMBAL_PITCH_MIN_DEG           (-10.8f)
+#define GIMBAL_PITCH_MAX_DEG           (5.8f)
 
 /* 电流限幅（A，JM 的 Iq）。0.36 A 约 0.67 N·m，和 RS05 版的 1 A 一样。
    先给小，调好再放开（WK4310H + 8:1 额定约 1.6 A、峰值约 3.3 A）。 */
