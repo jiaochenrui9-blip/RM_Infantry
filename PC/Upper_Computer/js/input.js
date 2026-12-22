@@ -6,9 +6,9 @@
 
   const CODE_MAP = {
     KeyW: 'W', KeyS: 'S', KeyA: 'A', KeyD: 'D', ShiftLeft: 'SHIFT', ShiftRight: 'SHIFT',
-    ControlLeft: 'CTRL', ControlRight: 'CTRL', KeyQ: 'Q', KeyE: 'E', KeyR: 'R', KeyF: 'F',
-    KeyG: 'G', KeyZ: 'Z', KeyX: 'X', KeyC: 'C', KeyV: 'V', KeyB: 'B',
-    Space: 'SPACE', Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4', Digit5: '5', Digit6: '6',
+    ControlLeft: 'CTRL', ControlRight: 'CTRL', KeyR: 'R', KeyF: 'F',
+    KeyG: 'G', KeyZ: 'Z', KeyX: 'X', KeyV: 'V', KeyB: 'B',
+    Space: 'SPACE', Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4',
     Escape: 'ESC', Backquote: '`',
   };
 
@@ -16,7 +16,7 @@
     constructor(lockTarget) {
       this.lockTarget = lockTarget;
       this.keys = new Set();
-      this.mouse = { dx: 0, dy: 0, wheel: 0, l: false, r: false, lDown: 0 };
+      this.mouse = { dx: 0, dy: 0, wheel: 0, l: false, r: false };
       this.locked = false;
       this.enabledKb = true;
       this.listeners = {};
@@ -65,7 +65,7 @@
           if (e.button === 0) this.requestLock();
           return;
         }
-        if (e.button === 0) { this.mouse.l = true; this.mouse.lDown = performance.now(); }
+        if (e.button === 0) this.mouse.l = true;
         if (e.button === 2) this.mouse.r = true;
       });
       window.addEventListener('mouseup', (e) => {
@@ -129,8 +129,8 @@
         id: g.id,
         lx: dz(g.axes[0] || 0), ly: dz(g.axes[1] || 0),
         rx: dz(g.axes[2] || 0), ry: dz(g.axes[3] || 0),
-        lt: g.buttons[6] ? g.buttons[6].value : 0, rt: g.buttons[7] ? g.buttons[7].value : 0,
-        lb: b(4), rb: b(5), a: b(0), bBtn: b(1), x: b(2), y: b(3), start: b(9), back: b(8),
+        rt: g.buttons[7] ? g.buttons[7].value : 0,
+        a: b(0), x: b(2), y: b(3), start: b(9), back: b(8),
       };
       return this.pad;
     }
@@ -157,6 +157,7 @@
     draw(accent) {
       const c = this.c, dpr = window.devicePixelRatio || 1;
       const w = c.clientWidth, h = c.clientHeight;
+      if (w < 40 || h < 40) return; // 隐藏 / 太小时不画 (半径会变负数; 手柄方案下这张卡片是隐藏的)
       if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
       const g = this.ctx;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);

@@ -34,13 +34,13 @@
 
 #define PC_LINK_RESULT_OK       0U
 
-/* 控制帧的 mode：RM-Link 上位机的 6 种模式，数值是协议内容 */
+/* 控制帧的 mode，数值是协议内容。RM-Link 只发 0~3 */
 #define PC_LINK_MODE_RELAX          0U
 #define PC_LINK_MODE_FOLLOW         1U      /* 底盘跟随云台 */
 #define PC_LINK_MODE_SPIN           2U      /* 小陀螺 */
 #define PC_LINK_MODE_INDEPENDENT    3U      /* 底盘不转（上位机的 wz 这版不用） */
-#define PC_LINK_MODE_PRECISE        4U      /* 上位机说是限速 30% 的跟随 */
-                                            /* 5 AUTO 是上位机保留的，本板当无力 */
+#define PC_LINK_MODE_PRECISE        4U      /* 协议里是限速 30% 的跟随，RM-Link 不发 */
+                                            /* 5 AUTO 保留，本板当无力 */
 
 /* 控制帧的 flags */
 #define PC_LINK_FLAG_ENABLE     (1U << 0)
@@ -62,7 +62,7 @@ typedef struct __attribute__((packed))
     int16_t vy;             /* mm/s，枪口左边为正 */
     int16_t wz;             /* mrad/s，逆时针为正，只在 INDEPENDENT 有意义 */
     int16_t yaw;            /* 0.01°，云台 yaw 对地目标，-180°~180° */
-    int16_t pitch;          /* 0.01°，云台 pitch 对地目标，抬头为正 */
+    int16_t pitch;          /* 0.01°，云台 pitch 目标，抬头为正。对地角还是编码器角看云台工程，和 CAR_STATUS 的 gimbal_pitch 同一种 */
     uint8_t speed_level;    /* %，上位机已经乘进 vx、vy 了 */
     uint8_t shoot;          /* 0 不发 / 1 单发 / 2 连发 */
     uint16_t reserved;

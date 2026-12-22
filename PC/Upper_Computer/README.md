@@ -1,16 +1,18 @@
 # RM-Link 上位机
 
-RoboMaster 风格的车辆遥控上位机：键盘 + 鼠标 (FPS 式鼠标锁定) / 虚拟摇杆 / 手柄输入，多种运动模式，经 **两块 ESP32 (ESP-NOW)** 无线控制小车。
+RoboMaster 风格的遥控上位机：键盘 + 鼠标 (FPS 式鼠标锁定) / 虚拟摇杆 / 手柄输入，经 **两块 ESP32 (ESP-NOW)** 把控制帧发给车上的 C 板。
 
 ```
-PC (本软件, Web Serial) ──USB──▶ ESP32 发射端 ──ESP-NOW──▶ ESP32 车载端 ──▶ 电机
+PC (本软件, Web Serial) ──USB 921600──▶ 桥端 ESP32 ══ESP-NOW══▶ 车端 ESP32 ──UART 921600──▶ C 板 (pc_link + robot_cmd)
 ```
+
+功能照 C 板云台工程（`Gimbal/Gimbal_test_JM`）的 `App/robot_cmd`：4 个模式，云台 yaw 给对地角、pitch 给编码器角，摩擦轮和开火。底盘最高速度、加速度、小陀螺转速在底盘板上定，上位机不下发参数。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 ## 运行
 
-**桌面版 (推荐)**：直接双击 `dist/RM-Link-1.0.0-portable.exe`，免安装、可离线。点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。
+**桌面版 (推荐)**：双击 `dist/RM-Link-1.1.0-portable.exe`，免安装、可离线；`dist/RM-Link-1.1.0-setup.exe` 是安装包。`dist/` 里的 `RM-Link-1.0.0-portable.exe` 是旧协议（6 个模式、RC_INPUT、PARAM_SET），和 C 板对不上，别用。点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。桌面版关了后台降频，窗口不在前台控制循环也照常跑。
 
-重新打包 exe (在 Windows 上执行可同时得到便携版和安装包)：
+重新打包 exe（要联网；在 Windows 上执行同时得到便携版和安装包）：
 
 ```bash
 npm install
@@ -22,22 +24,50 @@ npm run dist:win
 - Windows：双击 `start.bat`（启动本地服务并打开浏览器）
 - 其他：`python -m http.server 8765` 后打开 <http://localhost:8765>
 
-没有硬件时选 **"模拟车"** 点连接即可完整体验。模拟车走的是真实协议字节流 (含随机分包与 1% 丢包)，行为与车载固件一致。
+网页版的控制循环是页面里的定时器，浏览器会给后台标签页降频，控制帧发不满 50 Hz，C 板 100 ms 收不到就无力。遥控时网页留在前台，或者用桌面版。
+
+没有硬件时选 **"模拟车"** 点连接。模拟车走真实协议字节流 (随机分包、1% 丢包)，照 C 板的 robot_cmd 做：100 ms 收不到控制帧无力、急停锁存并回 ACK、连上 2 s 后 IMU 才算好、云台斜坡 100°/s、pitch 软限位、跟随 / 小陀螺 / 不跟随时底盘怎么转；不模拟平移和电机离线。
 
 ## 操作 (按 ` 键查看)
 
 | 键 | 功能 | 键 | 功能 |
 |---|---|---|---|
-| WASD | 平移 (云台系) | 鼠标 | 云台 yaw/pitch |
-| Shift / Ctrl | 加速 / 减速 | 左键 / 右键 | 开火 / 自瞄 |
-| Q / E | 底盘自转 (独立模式) | 滚轮 | 速度档位 |
-| R | 摩擦轮 | F | 小陀螺 |
-| G | 循环模式 | Z X C V | 跟随 / 独立 / 精准 / 无力 |
-| 1–6 | 直选模式 | B | 回中 + 复位里程 |
-| Space | 急停 (再按解除) | Esc | 释放鼠标 |
+| WASD | 平移 (云台系) | 鼠标 | 云台 yaw / pitch (先点画面锁定鼠标) |
+| Shift / Ctrl | 速度 ×1.5 / ×0.3 | 左键 | 开火 (要先开摩擦轮，按住一直拨) |
+| R | 摩擦轮开关 | 右键 | 未用 |
+| F | 小陀螺开关 | 滚轮 | 速度档位 ±10% |
+| G | 循环 跟随 → 小陀螺 → 不跟随 | Z X V | 跟随 / 不跟随 / 无力 |
+| 1–4 | 无力 / 跟随 / 小陀螺 / 不跟随 | B | 云台回中 (yaw 转到底盘正前、pitch 回 0) |
+| Space | 急停 (再按解除，解除后是无力) | Esc | 释放鼠标 |
 
-模式：无力 · 跟随 · 小陀螺 · 独立 · 精准 · 自主(保留)。
-比赛操作建议点右上 ⛶ 全屏——启用键盘锁定后 `Ctrl+W` 不会关掉页面。
+手柄（键鼠方案下的辅助手柄）：左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停。
+
+- 车回"已使能"之前，速度给 0、云台目标跟着车回的实际角走，车一进闭环不跳。车没进选的模式时画面上会出横幅写原因（IMU 没好、急停锁着、云台锁住要先按 V、电机离线）。
+- pitch 目标限在 −10.8° ~ +5.8°（`app.js` 的 `PITCH_MIN` / `PITCH_MAX`），是 Gimbal_test_JM `gimbal_config.h` 里的软限位（编码器角）；接别的云台工程要跟着改。
+- 比赛操作建议点右上 ⛶ 全屏——启用键盘锁定后 `Ctrl+W` 不会关掉页面。
+
+## 手柄方案 (墨将 彩虹2 PRO)
+
+顶栏「操控方案」选 **手柄 · 彩虹2 PRO**（会记住；也可以直接打开 `index.html?scheme=pad`）。选「键鼠」就和原来完全一样。
+
+1. 手柄切到 **XInput 模式**（Windows 里显示为 Xbox 360 控制器），有线或 2.4G 接收器都行。浏览器要先按一下手柄上任意键才能识别到。D-Input 模式按键序号不固定，上位机会提示并且不启用。
+2. 背键 M1–M4 在 XInput 下浏览器读不到，出厂默认是 M1 = A、M2 = B，要先在手柄上重新映射：按住 **FN** 再按背键，指示灯绿色呼吸后按要映射到的键，绿灯闪两下就成功了（也可以用 BIGBIG WON 助手）。映射关系：**M2 → RB（开火）**、**M1 → LB（瞄准）**、M3 → L3（加速）、M4 → R3（减速）。RB 和 M2 不要开 Turbo。
+3. 按 **Menu** 使能，**View** 急停。
+
+| 按键 | 功能 | 按键 | 功能 |
+|---|---|---|---|
+| 左摇杆 LS | 平移 (云台系) | 右摇杆 RS | 云台 yaw / pitch (速率控制) |
+| RB / M2 | 开火 (要先开摩擦轮，按住一直拨) | LB / M1 | 瞄准：按住云台速率减半，便于微调 |
+| LT / RT | 左转 / 右转 (转云台 yaw，扳得越深越快) | L3 / R3 (M3 / M4) | 加速 ×1.5 / 减速 ×0.3 (按住) |
+| A | 摩擦轮 | Y | 小陀螺 |
+| X | 无力 (云台锁住后先按它) | B | 云台回中 |
+| 十字 ↑ / ↓ | 速度档位 ±10% | 十字 ← / → | 跟随 / 不跟随 |
+| View | 急停；急停中**长按约 1 秒**解除 (解除后是无力) | Menu | 使能 (无力 → 上次的模式)；长按切无力 |
+
+- C 板没有自瞄（v1.1 删了 flags bit3），LB 只是让云台转慢一点。
+- C 板不收底盘旋转 wz（`robot_cmd.c` 第 5 步），wz 照旧发 0。LT / RT 转的是云台 yaw：跟随模式下底盘跟着云台转，整车就转过去；不跟随模式下只有云台转。
+- 手柄断开、或者在 XInput 和 D-Input 之间切换时，自动切到无力；窗口切到后台时手柄输入当作零。触发急停时的那次按住不会接着变成解除。键盘 Space 急停照样有效。
+- 左栏「手柄参数」可以调云台速率、摇杆死区、摇杆曲线、pitch 反向，开关震动反馈。
 
 ## 目录
 
@@ -45,23 +75,24 @@ npm run dist:win
 index.html, css/, js/
   protocol.js     协议 (编码/解析/CRC), 浏览器与 Node 通用
   transport.js    Web Serial 串口 + 模拟车
-  input.js        键鼠 / 摇杆 / 手柄
+  input.js        键鼠 / 摇杆 / 手柄 (键鼠方案下的辅助手柄)
+  gamepad.js      手柄方案: 彩虹2 PRO (XInput) 归一化 + 按键事件
   app.js          控制解算 / 收发调度 / 渲染
 docs/PROTOCOL.md  协议文档
-firmware/
-  common/rm_link_protocol.h   C 协议实现 (header-only)
-  esp32_bridge/               发射端: 串口 ⇄ ESP-NOW 透明网桥 + 链路状态
-  esp32_car/                  车载端: 解析 / 模式 / 失控保护 / 麦轮逆解 / 状态回传
+electron/         桌面版外壳
+firmware/         旧的 Arduino 版两块 ESP32 固件 (v1.0 协议), 已被 Wireless/ESP-NOW 取代, 不再用
 tests/
   protocol.test.js            node tests/protocol.test.js
-  compile_firmware.sh         g++ + 桩头文件做固件语法检查
+  gamepad.test.js             node tests/gamepad.test.js (手柄层, 假手柄对象)
+  c_vectors.c                 链接 C 板的 Shared/Link/pc_link.c, 和 JS 比逐字节打包、解析
+  compile_firmware.sh         旧 firmware/ 的语法检查
 ```
+
+测试第 [4] 项要编 C：PATH 里有 gcc 就行，没有就用环境变量 `CC` 给 gcc.exe 的完整路径（比如 CLion 自带的 MinGW），找不到编译器这一项报失败。
 
 ## 固件
 
-1. Arduino IDE 安装 esp32 板卡包 (2.x 或 3.x 都可)。
-2. 烧 `esp32_car`，串口监视器 115200 记下打印的 MAC。
-3. (可选) 把车 MAC 填到 `esp32_bridge.ino` 的 `PEER_MAC`，烧录发射端。默认用广播 + 车端自动锁定第一个发送者。
-4. 在 `esp32_car.ino` 中实现 `motorOutput()` / `readGyroZ()` / `readBatteryMv()`（搜 TODO）。若车上已有 STM32/RM C 板，把 `FORWARD_TO_UART` 设为 1，帧会原样转发，C 板直接用同一份 `rm_link_protocol.h` 解析。
+- 两块 ESP32：`Wireless/ESP-NOW`（ESP-IDF，一个工程两种角色，`main/link_config.h` 的 `LINK_IS_BRIDGE` 1 编桥端、0 编车端；只透传帧，配对、信道、接线见它的 notes.md）。
+- C 板：`Shared/Link/pc_link`（拆帧、打包、急停锁存、100 ms 超时）+ 云台工程的 `App/robot_cmd`（把控制帧翻译成云台、底盘、发射的指令，回 CAR_STATUS、心跳、ACK），USART1 921600 接车端 ESP32。
 
-> 修改协议时请同步 `firmware/common`、`esp32_bridge`、`esp32_car` 三份头文件 (测试会检查是否一致) 以及 `js/protocol.js`。
+> 改协议时同步 `js/protocol.js` 和 `Shared/Link/pc_link.h`，跑一遍 `node tests/protocol.test.js`。

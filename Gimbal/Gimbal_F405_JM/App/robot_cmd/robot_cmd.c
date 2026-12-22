@@ -38,9 +38,9 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
     }
 
     /* RM-Link 无力时拿 gimbal_yaw、gimbal_pitch 同步目标，回中用 heading；mode、flags 的 ENABLE / ESTOP
-       显示成模式和“已使能 / 急停锁存”，err_code 的 bit0 显示成“电机离线 / 电机正常”。
+       显示成模式和“已使能 / 急停锁存”，err_code 的 bit0 显示成“电机离线 (云台/发射)”。
        bit0 只看本板的 5 个电机：底盘的电机在底盘板上，0x110 只发不收，这里不知道。
-       电池、速度、温度本板还没有，填 0（电池显示 0.0 V）。按 tick 差判，理由同 0x110 */
+       电池、速度、温度本板还没有，填 0（RM-Link 不显示）。按 tick 差判，理由同 0x110 */
     if ((now_tick - robot_cmd_status_tick) >= ROBOT_CMD_STATUS_PERIOD_MS)
     {
         PcLink_CarStatus_t status;

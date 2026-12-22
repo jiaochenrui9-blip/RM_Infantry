@@ -60,9 +60,9 @@
 | cmd | 名称 | 方向 | 长度 | 来源 | 处理 |
 |---|---|---|---|---|---|
 | 0x0001 | HEARTBEAT | PC ⇄ 车 | 6 | 两边一样 | 保留。C 板回的 state：0 在控制中、2 无力（急停、没控制帧、没使能都算）；1 不发（RM-Tuner 显示成“演示”，只有离线仿真车会发） |
-| 0x0002 | ESTOP | PC → 车 | 2 | RM-Link | 保留，作为唯一的急停：`active` 1 进 0 解。C 板用 0x0407 应答，RM-Link 不认 ACK 会忽略（`app.js` 的 switch 走 default） |
-| 0x0102 | ROBOT_CMD | PC → 车 | 待定 | 取代 RM-Link 的 CHASSIS_CMD | 控制那一步再定布局（模式按固件枚举、yaw/pitch 是绝对角还是角速度） |
-| 0x0201 | CAR_STATUS | 车 → PC | 待定 | RM-Link | 控制那一步按固件的 Feedback 重定 |
+| 0x0002 | ESTOP | PC → 车 | 2 | RM-Link | 保留，作为唯一的急停：`active` 1 进 0 解。C 板用 0x0407 应答，RM-Link v1.1 按 seq 认（12-21） |
+| 0x0102 | ROBOT_CMD | PC → 车 | 16 | RM-Link | 沿用 RM-Link 的 CHASSIS_CMD 布局（C 板里叫 ROBOT）：mode 0~4、yaw 对地绝对角、pitch 和 CAR_STATUS 回的同一种角；字段说明见 `PC/Upper_Computer/docs/PROTOCOL.md` |
+| 0x0201 | CAR_STATUS | 车 → PC | 20 | RM-Link | 沿用 RM-Link 的布局，C 板只填 mode、flags、heading、云台两个角、err_code bit0，其余 0 |
 | 0x0202 | LINK_STATUS | 桥端 → PC | 12 | 两边一样 | 保留，桥端 ESP32 自己生成 |
 | 0x0401 | PARAM_SET | PC → 车 | 6 | RM-Tuner | 保留（u16 id + float） |
 | 0x0402 | PARAM_GET | PC → 车 | 2 | RM-Tuner | 保留 |

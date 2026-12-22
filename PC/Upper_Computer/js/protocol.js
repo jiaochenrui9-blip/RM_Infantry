@@ -1,5 +1,6 @@
 /*
- * RM-Link 协议 (JS 实现) —— 与 firmware 下各工程的 rm_link_protocol.h 一一对应
+ * RM-Link 协议 (JS 实现) —— 和 C 板的 Shared/Link/pc_link.h 逐字节一致 (tests/ 里拿 pc_link.c 比对);
+ * 命令码和 RM-Tuner 合成一张表, 见 Wireless/ESP-NOW/notes.md
  *
  * 帧格式 (小端, 参考 RM 裁判系统帧):
  *   [0]     SOF       0xA5
@@ -23,41 +24,27 @@
 
   const CMD = {
     HEARTBEAT:   0x0001, // PC<->Car  心跳 (车端原样回显 timestamp 用于测 RTT)
-    ESTOP:       0x0002, // PC->Car   急停/解除
-    RC_INPUT:    0x0101, // PC->Car   原始键鼠 (RM 键位位图)
-    CHASSIS_CMD: 0x0102, // PC->Car   运动指令 (主控制帧)
-    CAR_STATUS:  0x0201, // Car->PC   车辆状态反馈
-    LINK_STATUS: 0x0202, // Bridge->PC 无线链路状态 (由发射端 ESP32 生成)
-    PARAM_SET:   0x0301, // PC->Car   参数设置
-    ACK:         0x0302, // Car->PC   应答
+    ESTOP:       0x0002, // PC->Car   急停/解除, 车端回 ACK
+    CHASSIS_CMD: 0x0102, // PC->Car   控制帧 (C 板里叫 ROBOT)
+    CAR_STATUS:  0x0201, // Car->PC   车辆状态, 20 Hz
+    LINK_STATUS: 0x0202, // Bridge->PC 无线链路状态 (由桥端 ESP32 生成)
+    ACK:         0x0407, // Car->PC   应答 (和 RM-Tuner 共用; C 板只应答 ESTOP)
   };
 
+  // 控制帧的 mode。C 板 1~4 才动 (4 当跟随, 上位机不发), 别的值当无力
   const MODE = {
-    RELAX: 0,       // 无力 (所有输出为 0)
+    RELAX: 0,       // 无力
     FOLLOW: 1,      // 底盘跟随云台
-    SPIN: 2,        // 小陀螺
-    INDEPENDENT: 3, // 底盘独立 (Q/E 自转, 云台不影响底盘)
-    PRECISE: 4,     // 精准低速
-    AUTO: 5,        // 自主/自瞄 (保留, 由车端决定)
+    SPIN: 2,        // 小陀螺, 转速在底盘板上定
+    INDEPENDENT: 3, // 底盘不转, 平移仍按云台朝向
   };
 
+  // bit3 是 AIM 自瞄, C 板不用, 上位机不发
   const FLAG = {
     ENABLE: 1 << 0,
     FRICTION: 1 << 1,
     FIRE: 1 << 2,
-    AIM: 1 << 3,
     ESTOP: 1 << 4,
-  };
-
-  // RM 键位位图顺序
-  const KEY_BITS = ['W', 'S', 'A', 'D', 'SHIFT', 'CTRL', 'Q', 'E', 'R', 'F', 'G', 'Z', 'X', 'C', 'V', 'B'];
-
-  const PARAM = {
-    MAX_SPEED: 1,    // mm/s
-    MAX_WZ: 2,       // mrad/s
-    SPIN_WZ: 3,      // mrad/s
-    ACCEL: 4,        // mm/s^2
-    FAILSAFE_MS: 5,  // ms
   };
 
   /* ---------------- CRC ---------------- */
@@ -91,11 +78,9 @@
   const SCHEMA = {
     [CMD.HEARTBEAT]: [['timestamp', 'u32'], ['src', 'u8'], ['state', 'u8']],
     [CMD.ESTOP]: [['active', 'u8'], ['reason', 'u8']],
-    [CMD.RC_INPUT]: [['mouse_x', 'i16'], ['mouse_y', 'i16'], ['mouse_z', 'i16'], ['press_l', 'u8'], ['press_r', 'u8'], ['keys', 'u16'], ['reserved', 'u16']],
     [CMD.CHASSIS_CMD]: [['mode', 'u8'], ['flags', 'u8'], ['vx', 'i16'], ['vy', 'i16'], ['wz', 'i16'], ['yaw', 'i16'], ['pitch', 'i16'], ['speed_level', 'u8'], ['shoot', 'u8'], ['reserved', 'u16']],
     [CMD.CAR_STATUS]: [['mode', 'u8'], ['flags', 'u8'], ['battery_mv', 'u16'], ['vx', 'i16'], ['vy', 'i16'], ['wz', 'i16'], ['heading', 'i16'], ['gimbal_yaw', 'i16'], ['gimbal_pitch', 'i16'], ['err_code', 'u16'], ['temp', 'i8'], ['cpu_load', 'u8']],
     [CMD.LINK_STATUS]: [['rssi', 'i8'], ['channel', 'u8'], ['peer_online', 'u8'], ['reserved', 'u8'], ['tx_ok', 'u16'], ['tx_fail', 'u16'], ['rx_count', 'u16'], ['loss_permille', 'u16']],
-    [CMD.PARAM_SET]: [['param_id', 'u16'], ['value', 'i32']],
     [CMD.ACK]: [['cmd_id', 'u16'], ['seq', 'u8'], ['result', 'u8']],
   };
   const SCHEMA_LEN = {};
@@ -221,15 +206,6 @@
     }
   }
 
-  function keysToMask(set) {
-    let m = 0;
-    KEY_BITS.forEach((k, i) => { if (set.has(k)) m |= 1 << i; });
-    return m;
-  }
-  function maskToKeys(m) {
-    return KEY_BITS.filter((_, i) => m & (1 << i));
-  }
-
   function toHex(u8) {
     return Array.from(u8, (b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
   }
@@ -240,9 +216,9 @@
   for (const k in MODE) MODE_NAME[MODE[k]] = k;
 
   const api = {
-    SOF, HEADER_LEN, OVERHEAD, MAX_DATA_LEN, CMD, CMD_NAME, MODE, MODE_NAME, FLAG, KEY_BITS, PARAM,
+    SOF, HEADER_LEN, OVERHEAD, MAX_DATA_LEN, CMD, CMD_NAME, MODE, MODE_NAME, FLAG,
     SCHEMA, SCHEMA_LEN, crc8, crc16, encodePayload, decodePayload, packFrame,
-    Encoder, Parser, keysToMask, maskToKeys, toHex,
+    Encoder, Parser, toHex,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RMLink = api;
