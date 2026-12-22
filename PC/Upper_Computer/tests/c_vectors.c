@@ -1,52 +1,87 @@
-/* 用 C 实现打包与 protocol.test.js 相同的样例, 输出十六进制; 带参数 parse 时从 stdin 解析字节流 */
+/*
+ * 拿 C 板的 Shared/Link/pc_link.c 和 protocol.test.js 比对 (主机 gcc 编, main.h 用 tests/stubs 里的假的):
+ *   不带参数:        用 PcLink_Pack 按和 JS 一样的样例、一样的顺序打包 (seq 从 0 起), 每帧打一行十六进制
+ *   parse <十六进制>: 把 JS 打的字节流逐字节喂 PcLink_RxByte, 打印 C 板解出来的控制帧、急停、心跳、急停应答
+ * 字节流走命令行参数, 不走 stdin: Windows 上 stdin 是文本模式, 会改掉 0x0D 0x0A、遇到 0x1A 就当结束
+ */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include "rm_link_protocol.h"
+#include "pc_link.h"
 
-static void hex(const uint8_t *b, size_t n) {
-  for (size_t i = 0; i < n; i++) printf(i ? " %02X" : "%02X", b[i]);
-  printf("\n");
+/* 不变: 控制帧收到时和取的时候是同一个 tick, 不会算成超时 */
+uint32_t HAL_GetTick(void)
+{
+    return 1000U;
 }
 
-int main(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "parse") == 0) {
-    rml_parser_t p; rml_parser_init(&p);
-    int c;
-    while ((c = getchar()) != EOF) rml_parser_feed(&p, (uint8_t)c);
-    printf("ok=%u crc8=%u crc16=%u\n", (unsigned)p.ok, (unsigned)p.crc8_err, (unsigned)p.crc16_err);
+static void hex(const uint8_t *b, uint16_t n)
+{
+    for (uint16_t i = 0U; i < n; i++)
+    {
+        printf(i ? " %02X" : "%02X", b[i]);
+    }
+    printf("\n");
+}
+
+static void parse(const char *s)
+{
+    PcLink_RobotCmd_t rc;
+    uint32_t ts = 0U;
+    uint8_t seq = 0U;
+    uint8_t online;
+    uint8_t hb;
+    uint8_t ack;
+    char *end;
+
+    for (;;)
+    {
+        unsigned long b = strtoul(s, &end, 16);
+        if (end == s)
+        {
+            break;
+        }
+        PcLink_RxByte((uint8_t)b);
+        s = end;
+    }
+
+    online = PcLink_GetRobotCmd(&rc);
+    hb = PcLink_TakeHeartbeat(&ts);
+    ack = PcLink_TakeEstopAck(&seq);
+    printf("robot mode=%u flags=%u vx=%d vy=%d wz=%d yaw=%d pitch=%d level=%u shoot=%u online=%u\n",
+           rc.mode, rc.flags, rc.vx, rc.vy, rc.wz, rc.yaw, rc.pitch, rc.speed_level, rc.shoot, online);
+    printf("estop=%u ack=%u seq=%u heartbeat=%u ts=%lu\n", PcLink_IsEstop(), ack, seq, hb, (unsigned long)ts);
+}
+
+int main(int argc, char **argv)
+{
+    uint8_t buf[PC_LINK_MAX_DATA_LEN + PC_LINK_OVERHEAD];
+    uint16_t n;
+
+    if ((argc > 2) && (strcmp(argv[1], "parse") == 0))
+    {
+        parse(argv[2]);
+        return 0;
+    }
+
+    PcLink_Heartbeat_t hb = {0x12345678U, 0U, 0U};
+    n = PcLink_Pack(buf, sizeof(buf), PC_LINK_CMD_HEARTBEAT, &hb, sizeof(hb));
+    hex(buf, n);
+
+    const uint8_t estop[2] = {1U, 2U};
+    n = PcLink_Pack(buf, sizeof(buf), PC_LINK_CMD_ESTOP, estop, sizeof(estop));
+    hex(buf, n);
+
+    PcLink_RobotCmd_t rc = {1U, 0x03U, 1500, -800, 3000, -17999, 1250, 60U, 2U, 0U};
+    n = PcLink_Pack(buf, sizeof(buf), PC_LINK_CMD_ROBOT, &rc, sizeof(rc));
+    hex(buf, n);
+
+    PcLink_CarStatus_t cs = {2U, 0x11U, 24350U, -32768, 32767, 8000, 9000, -4500, 300, 8U, -5, 23U};
+    n = PcLink_Pack(buf, sizeof(buf), PC_LINK_CMD_CAR_STATUS, &cs, sizeof(cs));
+    hex(buf, n);
+
+    PcLink_Ack_t ak = {PC_LINK_CMD_ESTOP, 7U, PC_LINK_RESULT_OK};
+    n = PcLink_Pack(buf, sizeof(buf), PC_LINK_CMD_ACK, &ak, sizeof(ak));
+    hex(buf, n);
     return 0;
-  }
-  uint8_t buf[RML_MAX_FRAME];
-  uint8_t seq = 0;
-  size_t n;
-
-  rml_heartbeat_t hb = {0x12345678u, 0, 0};
-  n = rml_pack(buf, RML_CMD_HEARTBEAT, &hb, sizeof hb, seq++); hex(buf, n);
-
-  rml_estop_t es = {1, 2};
-  n = rml_pack(buf, RML_CMD_ESTOP, &es, sizeof es, seq++); hex(buf, n);
-
-  rml_rc_input_t rc = {-120, 45, -1, 1, 0, RML_KEY_W | RML_KEY_SHIFT | RML_KEY_B, 0};
-  n = rml_pack(buf, RML_CMD_RC_INPUT, &rc, sizeof rc, seq++); hex(buf, n);
-
-  rml_chassis_cmd_t cc = {1, 0x03, 1500, -800, 3000, -17999, 1250, 60, 2, 0};
-  n = rml_pack(buf, RML_CMD_CHASSIS_CMD, &cc, sizeof cc, seq++); hex(buf, n);
-
-  rml_car_status_t cs = {2, 0x11, 24350, -32768, 32767, 8000, 9000, -4500, 300, 8, -5, 23};
-  n = rml_pack(buf, RML_CMD_CAR_STATUS, &cs, sizeof cs, seq++); hex(buf, n);
-
-  rml_link_status_t ls = {-55, 1, 1, 0, 65535, 12, 999, 15};
-  n = rml_pack(buf, RML_CMD_LINK_STATUS, &ls, sizeof ls, seq++); hex(buf, n);
-
-  rml_param_set_t ps = {1, -2000000000};
-  n = rml_pack(buf, RML_CMD_PARAM_SET, &ps, sizeof ps, seq++); hex(buf, n);
-
-  rml_ack_t ak = {0x0301, 7, 0};
-  n = rml_pack(buf, RML_CMD_ACK, &ak, sizeof ak, seq++); hex(buf, n);
-
-  /* 校验 rml_check_frame */
-  if (!rml_check_frame(buf, n)) { fprintf(stderr, "check_frame failed\n"); return 1; }
-  buf[8] ^= 1;
-  if (rml_check_frame(buf, n)) { fprintf(stderr, "check_frame accepted corrupt\n"); return 1; }
-  return 0;
 }

@@ -1,14 +1,14 @@
 {
   "name": "rm-link",
   "productName": "RM-Link",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "RM-Link 机器人遥控上位机",
   "author": "JJJG",
   "license": "UNLICENSED",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/protocol.test.js",
+    "test": "node tests/protocol.test.js && node tests/gamepad.test.js",
     "dist:win": "electron-builder --win portable nsis --x64"
   },
   "build": {

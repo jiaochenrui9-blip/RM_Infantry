@@ -65,11 +65,24 @@
   }
 
   /* ===================== 模拟车 =====================
-   * 行为与 firmware/esp32_car 一致: 解析帧 → 模式逻辑 → 回传 CAR_STATUS / HEARTBEAT / ACK,
-   * 同时扮演发射端生成 LINK_STATUS。全部通过真实协议字节流交互, 用于在无硬件时验证整条链路。
+   * 照 C 板 (Gimbal_test_JM 的 robot_cmd + Shared/Link/pc_link) 写: 收控制帧、急停、心跳,
+   * 回 CAR_STATUS / 心跳 / 急停应答; 同时扮演桥端 ESP32 发 LINK_STATUS。全部走真实协议字节流。
+   * 整车无力的条件和 C 板一样: 100 ms 没收到控制帧、急停锁着、没 ENABLE、mode 不在 1~4、IMU 没好。
+   * C 板不填的字段 (电池、速度、温度、CPU) 也填 0; 底盘平移 C 板不知道, 不模拟。
    */
-  const DEG = Math.PI / 180;
-  const wrapPi = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const SIM = {
+    TIMEOUT_MS: 100,        // pc_link.h 的 PC_LINK_TIMEOUT_MS
+    IMU_READY_S: 2,         // 连上后这么久 IMU 才算好 (实车是上电后升温、标定, 要更久), 这之前选模式车不进
+    GIMBAL_DPS: 100,        // 云台斜坡最大速度 (gimbal_config.h 0.1 °/ms)
+    PITCH_MIN: -10.8,       // pitch 软限位, 编码器角
+    PITCH_MAX: 5.8,
+    FOLLOW_KP: 3,           // 底盘跟随: wz = KP × 云台相对底盘的角 (chassis_config.h)
+    FOLLOW_MAX_DPS: 180,
+    SPIN_DPS: 250,          // 小陀螺, 逆时针
+    WZ_ACC_DPS2: 720,
+  };
+  const wrap180 = (d) => ((d + 180) % 360 + 360) % 360 - 180;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const approach = (cur, tgt, step) => (cur < tgt ? Math.min(tgt, cur + step) : Math.max(tgt, cur - step));
 
   class SimCar {
@@ -77,16 +90,14 @@
       this.emit = emit; // emit(Uint8Array) -> 送往上位机
       this.enc = new L.Encoder();
       this.parser = new L.Parser((f) => this._onFrame(f));
-      this.params = { 1: 3000, 2: 6000, 3: 8000, 4: 6000, 5: 200 };
       this.cmd = null;
       this.lastCmd = 0;
       this.estop = false;
-      this.heading = 0;
-      this.gYaw = 0;
-      this.gPitch = 0;
-      this.vx = 0; this.vy = 0; this.wz = 0; // 云台系实测
-      this.battery = 24800;
-      this.temp = 36;
+      this.active = false;
+      this.heading = 0;   // 底盘对地航向, °
+      this.gYaw = 0;      // 云台 yaw 对地角, °
+      this.gPitch = -8;   // 云台 pitch 编码器角, °; 无力时停在原地 (静摩擦撑得住)
+      this.wz = 0;        // 底盘角速度, °/s
       this.lossRate = 0.01;
       this.tx_ok = 0; this.tx_fail = 0; this.rx_count = 0;
       this.lossWin = [];
@@ -116,72 +127,47 @@
           break;
         case L.CMD.ESTOP:
           this.estop = !!p.active;
+          this._send(L.CMD.ACK, { cmd_id: f.cmd, seq: f.seq, result: 0 });
           break;
         case L.CMD.HEARTBEAT:
-          this._send(L.CMD.HEARTBEAT, { timestamp: p.timestamp, src: 2, state: this.estop ? 2 : this._failsafe() ? 1 : 0 });
+          if (p.src === 0) this._send(L.CMD.HEARTBEAT, { timestamp: p.timestamp, src: 2, state: this.active ? 0 : 2 });
           break;
-        case L.CMD.PARAM_SET: {
-          const ok = Object.prototype.hasOwnProperty.call(this.params, p.param_id);
-          if (ok) this.params[p.param_id] = p.value;
-          this._send(L.CMD.ACK, { cmd_id: f.cmd, seq: f.seq, result: ok ? 0 : 1 });
-          break;
-        }
         default: break;
       }
     }
-    _failsafe() { return performance.now() - this.lastCmd > this.params[5]; }
 
     step(dt) {
       this.t += dt;
       const c = this.cmd;
-      const fs = this._failsafe();
-      const active = c && !fs && !this.estop && (c.flags & L.FLAG.ENABLE) && c.mode !== L.MODE.RELAX;
-      const maxV = this.params[1], maxW = this.params[2] / 1000, spinW = this.params[3] / 1000, acc = this.params[4];
+      const online = !!c && performance.now() - this.lastCmd <= SIM.TIMEOUT_MS;
+      const imuValid = this.t >= SIM.IMU_READY_S;
+      const active = online && !this.estop && imuValid && (c.flags & L.FLAG.ENABLE) !== 0 && c.mode >= 1 && c.mode <= 4;
+      this.active = active;
 
-      let tvx = 0, tvy = 0, twz = 0;
+      // 云台: 使能时按斜坡转向目标 (yaw 对地角; pitch 编码器角, 目标限在软限位里), 无力时停在原地
       if (active) {
-        tvx = Math.max(-maxV, Math.min(maxV, c.vx));
-        tvy = Math.max(-maxV, Math.min(maxV, c.vy));
-        if (c.mode === L.MODE.PRECISE) { tvx *= 0.3; tvy *= 0.3; }
-        // 云台: 世界系角度目标, 限速 720°/s
-        const yawT = (c.yaw / 100) * DEG;
-        const err = wrapPi(yawT - this.gYaw);
-        this.gYaw = wrapPi(this.gYaw + Math.max(-12.5 * dt, Math.min(12.5 * dt, err)));
-        this.gPitch = approach(this.gPitch, (c.pitch / 100) * DEG, 6 * dt);
-        switch (c.mode) {
-          case L.MODE.FOLLOW:
-          case L.MODE.PRECISE:
-          case L.MODE.AUTO:
-            twz = Math.max(-maxW, Math.min(maxW, 6 * wrapPi(this.gYaw - this.heading)));
-            break;
-          case L.MODE.SPIN: twz = spinW; break;
-          case L.MODE.INDEPENDENT: twz = Math.max(-maxW, Math.min(maxW, c.wz / 1000)); break;
-          default: break;
-        }
+        const step = SIM.GIMBAL_DPS * dt;
+        this.gYaw = wrap180(this.gYaw + clamp(wrap180(c.yaw / 100 - this.gYaw), -step, step));
+        this.gPitch = approach(this.gPitch, clamp(c.pitch / 100, SIM.PITCH_MIN, SIM.PITCH_MAX), step);
       }
-      const brake = active ? 1 : 2.5;
-      this.vx = approach(this.vx, tvx, acc * brake * dt);
-      this.vy = approach(this.vy, tvy, acc * brake * dt);
-      this.wz = approach(this.wz, twz, 25 * brake * dt);
-      this.heading = wrapPi(this.heading + this.wz * dt);
 
-      // 电池/温度
-      const load = (Math.abs(this.vx) + Math.abs(this.vy)) / 3000 + Math.abs(this.wz) / 8;
-      this.battery = Math.max(21000, this.battery - load * dt * 4 + (Math.random() - 0.5) * 6);
-      this.temp += ((36 + load * 12) - this.temp) * dt * 0.05;
+      // 底盘只转: 跟随按云台相对底盘的角转, 小陀螺定速, 不跟随不转
+      let wzT = 0;
+      if (active) {
+        if (c.mode === L.MODE.SPIN) wzT = SIM.SPIN_DPS;
+        else if (c.mode !== L.MODE.INDEPENDENT) wzT = clamp(SIM.FOLLOW_KP * wrap180(this.gYaw - this.heading), -SIM.FOLLOW_MAX_DPS, SIM.FOLLOW_MAX_DPS);
+      }
+      this.wz = approach(this.wz, wzT, SIM.WZ_ACC_DPS2 * dt);
+      this.heading = wrap180(this.heading + this.wz * dt);
 
       this._acc.status += dt;
       if (this._acc.status >= 0.05) {
         this._acc.status = 0;
-        let err = 0;
-        if (fs) err |= 1 << 3;
-        if (this.battery < 22200) err |= 1 << 1;
-        const flags = (active ? L.FLAG.ENABLE : 0) | (c ? c.flags & (L.FLAG.FRICTION | L.FLAG.FIRE | L.FLAG.AIM) : 0) | (this.estop ? L.FLAG.ESTOP : 0);
         this._send(L.CMD.CAR_STATUS, {
-          mode: c ? c.mode : 0, flags, battery_mv: this.battery,
-          vx: this.vx, vy: this.vy, wz: this.wz * 1000,
-          heading: (this.heading / DEG) * 100, gimbal_yaw: (this.gYaw / DEG) * 100, gimbal_pitch: (this.gPitch / DEG) * 100,
-          err_code: err, temp: this.temp, cpu_load: 18 + Math.random() * 8,
+          mode: active ? c.mode : L.MODE.RELAX,
+          flags: (active ? L.FLAG.ENABLE : 0) | (this.estop ? L.FLAG.ESTOP : 0),
+          heading: this.heading * 100, gimbal_yaw: this.gYaw * 100, gimbal_pitch: this.gPitch * 100,
+          err_code: 0,
         });
       }
       this._acc.link += dt;

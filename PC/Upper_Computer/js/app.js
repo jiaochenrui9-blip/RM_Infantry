@@ -5,6 +5,7 @@
   'use strict';
   const L = window.RMLink;
   const { SerialTransport, SimTransport } = window.Transports;
+  const Pad = window.RMPad;
   const $ = (id) => document.getElementById(id);
   const DEG = Math.PI / 180;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -13,36 +14,55 @@
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   /* ===================== 配置 ===================== */
-  const DEFAULT_CFG = { maxV: 3000, maxW: 6000, spin: 8000, acc: 6000, sens: 0.08, rate: 50, fs: 200, level: 60, team: 'blue', transport: 'sim', baud: 921600, rcRaw: true, kb: true, pad: true, follow: true };
+  // 最大速度对应档位 100%: 底盘板轮速上限 15 rad/s, 直走约 1.6 m/s 就封顶 (超了 4 个轮子等比例缩小, 方向不变)
+  const DEFAULT_CFG = { maxV: 1600, acc: 3000, sens: 0.08, rate: 50, level: 60, team: 'blue', transport: 'sim', baud: 921600, kb: true, pad: true,
+    // 操控方案: kbm = 键鼠 (手柄只做辅助, 和原来一样), pad = 手柄方案 (墨将 彩虹2 PRO 全功能映射, 见 js/gamepad.js)
+    scheme: 'kbm', padYaw: 100, padPitch: 60, padWz: 3000, padDz: Pad.PROFILE.deadzone, padExpo: Pad.PROFILE.expo, padInvY: false, rumble: true };
   let cfg = Object.assign({}, DEFAULT_CFG);
-  try { Object.assign(cfg, JSON.parse(localStorage.getItem('rmlink.cfg') || '{}')); } catch (e) { /* ignore */ }
+  try {
+    const saved = JSON.parse(localStorage.getItem('rmlink.cfg') || '{}');
+    for (const k in saved) if (k in DEFAULT_CFG) cfg[k] = saved[k];
+  } catch (e) { /* ignore */ }
+  // index.html?scheme=pad 直接打开手柄版
+  try { const q = new URLSearchParams(location.search).get('scheme'); if (q === 'pad' || q === 'kbm') cfg.scheme = q; } catch (e) { /* ignore */ }
   const saveCfg = () => { try { localStorage.setItem('rmlink.cfg', JSON.stringify(cfg)); } catch (e) { /* ignore */ } };
+
+  // 云台 pitch 软限位 (编码器角, 抬头为正), 和 Gimbal_test_JM 的 gimbal_config.h 里 GIMBAL_PITCH_MIN_DEG / MAX_DEG 一样。
+  // 目标超出去固件也是贴着限位走, 这里先限住, 免得推过头以后往回拉要先退掉多出来的那段
+  const PITCH_MIN = -10.8, PITCH_MAX = 5.8;
+
+  // 手柄方案: 云台目标最多领先车回的实际角这么多度。固件的云台斜坡最快 100 °/s (gimbal_config.h GIMBAL_RAMP_DEG_PER_MS 0.1),
+  // 摇杆给得比它快, 目标就越攒越远, 松手以后云台 (跟随模式下连底盘) 还要转很久去追。
+  // 领先量要盖住斜坡起步 (100 °/s、1000 °/s² 约 5°) 和状态帧的延迟 (20 Hz + 链路, 100 °/s 时约 6°), 不然会把最高转速压下来
+  const PAD_YAW_LEAD = 12, PAD_PITCH_LEAD = 6;
 
   const MODES = [
     { id: L.MODE.RELAX, name: '无力', en: 'RELAX', ico: '⏻', key: 'V', num: '1', cls: 'relax' },
     { id: L.MODE.FOLLOW, name: '跟随', en: 'FOLLOW', ico: '⇧', key: 'Z', num: '2' },
     { id: L.MODE.SPIN, name: '小陀螺', en: 'SPIN', ico: '⟳', key: 'F', num: '3' },
-    { id: L.MODE.INDEPENDENT, name: '独立', en: 'INDEPENDENT', ico: '✥', key: 'X', num: '4' },
-    { id: L.MODE.PRECISE, name: '精准', en: 'PRECISE', ico: '◎', key: 'C', num: '5' },
-    { id: L.MODE.AUTO, name: '自主', en: 'AUTO', ico: '⌬', key: '6', num: '6' },
+    { id: L.MODE.INDEPENDENT, name: '不跟随', en: 'NO FOLLOW', ico: '✥', key: 'X', num: '4' },
   ];
   const modeById = (id) => MODES.find((m) => m.id === id) || MODES[0];
 
   /* ===================== 状态 ===================== */
   const st = {
     mode: L.MODE.RELAX, lastActiveMode: L.MODE.FOLLOW,
+    prevMode: L.MODE.FOLLOW, // 最近一次的非无力模式 (含小陀螺), 手柄 X 从无力切回去用
     estop: false, estopRepeat: 0, friction: false,
+    estopSync: false,       // 这次连接里按过急停 / 解除: 车回的急停位和这边对不上就补发急停帧
+    estopSeqs: new Set(),   // 当前急停状态下发出去的急停帧的 seq, 用来认应答
+    estopAcked: false,
     vx: 0, vy: 0, wz: 0, yawT: 0, pitchT: 0,
-    shoot: 0, flags: 0, src: '键鼠',
+    fire: false, flags: 0, src: '键鼠',
+    mismatchT: 0,           // 选的模式和车回的对不上是从什么时候开始的
     // 反馈
     car: null, carT: 0, link: null, linkT: 0, rtt: null,
-    pos: { x: 0, y: 0 }, odo: 0, trail: [],
-    headPred: 0, gyawDisp: 0,
-    bullets: [], lastShot: 0,
+    headDisp: 0, gyawDisp: 0,
     // 统计
     txCount: 0, rxCount: 0, txWin: [], rxWin: [],
     hist: [],
   };
+  const carOnline = (now) => !!st.car && now - st.carT < 500;
 
   /* ===================== 传输 ===================== */
   let transport = null;
@@ -64,6 +84,7 @@
     renderEvents();
   }
 
+  // 发一帧, 返回它的 seq (没连接返回 null)
   function tx(cmd, obj) {
     if (!transport || !transport.isOpen) return null;
     const seq = enc.seq;
@@ -72,7 +93,7 @@
     st.txCount++;
     st.txWin.push(performance.now());
     logFrame('tx', { cmd, seq, raw });
-    return raw;
+    return seq;
   }
 
   function onFrame(f) {
@@ -84,10 +105,17 @@
     const now = performance.now();
     switch (f.cmd) {
       case L.CMD.CAR_STATUS: {
-        const first = !st.car || now - st.carT > 1000;
+        const first = !carOnline(now);
         st.car = p; st.carT = now;
-        st.headPred = p.heading / 100;
-        if (first) { st.gyawDisp = p.gimbal_yaw / 100; logEvent('车辆上线', 'ev-ok'); }
+        // 曲线: yaw 实际角展开到目标附近, 过 ±180° 不跳
+        st.hist.push({ t: now, yT: st.yawT, y: st.yawT + wrap180(p.gimbal_yaw / 100 - st.yawT), pT: st.pitchT, p: p.gimbal_pitch / 100 });
+        while (st.hist.length && now - st.hist[0].t > 10200) st.hist.shift();
+        if (first) {
+          st.headDisp = p.heading / 100; st.gyawDisp = p.gimbal_yaw / 100;
+          logEvent('车辆上线', 'ev-ok');
+          // 车上急停还锁着 (上次留下的): 这边也进急停, 按一次 Space 就能解
+          if ((p.flags & L.FLAG.ESTOP) && !st.estop) { setEstop(true); logEvent('车上急停还锁着, 按 Space 解除', 'ev-warn'); }
+        }
         break;
       }
       case L.CMD.LINK_STATUS: st.link = p; st.linkT = now; break;
@@ -98,7 +126,11 @@
         }
         break;
       case L.CMD.ACK:
-        logEvent(`ACK ${L.CMD_NAME[p.cmd_id] || p.cmd_id} seq=${p.seq} → ${['OK', '未知参数', '越界'][p.result] || p.result}`, p.result ? 'ev-warn' : 'ev-ok');
+        // C 板只应答急停帧; 每个状态只记第一次应答
+        if (p.cmd_id === L.CMD.ESTOP && st.estopSeqs.has(p.seq) && !st.estopAcked) {
+          st.estopAcked = true;
+          logEvent(`车已应答${st.estop ? '急停' : '解除急停'}`, 'ev-ok');
+        }
         break;
       default: break;
     }
@@ -116,8 +148,8 @@
       $('btn-connect').textContent = '断开';
       $('btn-connect').classList.add('danger');
       $('sel-transport').disabled = $('sel-baud').disabled = true;
+      st.estopSync = false;
       logEvent(`已连接: ${desc}`, 'ev-ok');
-      setTimeout(pushParams, 150);
       window.addEventListener('beforeunload', beforeUnload);
     } catch (e) {
       if (e && e.name === 'NotFoundError') logEvent('未选择串口', 'ev-warn');
@@ -127,7 +159,7 @@
   async function disconnect() {
     if (!transport) return;
     // 断开前发送停车
-    st.vx = st.vy = st.wz = 0;
+    st.vx = st.vy = 0;
     tx(L.CMD.CHASSIS_CMD, { mode: L.MODE.RELAX, flags: 0, yaw: wrap180(st.yawT) * 100, pitch: st.pitchT * 100 });
     await new Promise((r) => setTimeout(r, 30));
     await transport.disconnect();
@@ -144,44 +176,45 @@
   }
   function beforeUnload(e) { e.preventDefault(); e.returnValue = ''; }
 
-  function pushParams() {
-    if (!transport) return;
-    [[L.PARAM.MAX_SPEED, cfg.maxV], [L.PARAM.MAX_WZ, cfg.maxW], [L.PARAM.SPIN_WZ, cfg.spin], [L.PARAM.ACCEL, cfg.acc], [L.PARAM.FAILSAFE_MS, cfg.fs]]
-      .forEach(([id, v], i) => setTimeout(() => tx(L.CMD.PARAM_SET, { param_id: id, value: v }), i * 15));
-  }
-
   /* ===================== 模式 / 动作 ===================== */
   function setMode(id, quiet) {
     if (st.mode === id) return;
     st.mode = id;
     if (id !== L.MODE.RELAX && id !== L.MODE.SPIN) st.lastActiveMode = id;
+    if (id !== L.MODE.RELAX) st.prevMode = id;
     renderModes();
     if (!quiet) logEvent(`模式 → ${modeById(id).name} (${modeById(id).en})`);
   }
   function toggleSpin() { setMode(st.mode === L.MODE.SPIN ? st.lastActiveMode : L.MODE.SPIN); }
   function cycleMode() {
-    const order = [L.MODE.FOLLOW, L.MODE.SPIN, L.MODE.INDEPENDENT, L.MODE.PRECISE];
+    const order = [L.MODE.FOLLOW, L.MODE.SPIN, L.MODE.INDEPENDENT];
     const i = order.indexOf(st.mode);
     setMode(order[(i + 1) % order.length]);
   }
-  function setEstop(on, reason) {
+  // 车上的急停是锁存的, 只有急停帧 active=0 能解。状态一变先连发 3 帧, 之后车回的急停位还对不上就每周期补发 (见 controlTick)。
+  // 进急停时模式切回无力: 解除以后车不会自己动, 要重新选模式
+  function setEstop(on) {
     if (st.estop === on) return;
     st.estop = on;
     st.estopRepeat = 3;
-    st.estopReason = reason || 0;
+    st.estopSync = true;
+    st.estopSeqs.clear();
+    st.estopAcked = false;
+    if (on) setMode(L.MODE.RELAX, true);
     $('btn-estop').classList.toggle('active', on);
-    logEvent(on ? '⚠ 急停触发' : '急停解除', on ? 'ev-bad' : 'ev-ok');
+    logEvent(on ? '⚠ 急停触发' : '急停解除 (现在是无力, 选模式才动)', on ? 'ev-bad' : 'ev-ok');
   }
   function toggleFriction() {
     st.friction = !st.friction;
     $('tgl-fric').classList.toggle('on', st.friction);
     logEvent(`摩擦轮 ${st.friction ? '开启' : '关闭'}`);
   }
+  // 云台转到底盘正前方、pitch 回 0 (编码器中值)。车没在控制时目标跟着实际角走, 这一下不起作用
   function recenter() {
-    const heading = st.car ? st.car.heading / 100 : 0;
-    st.yawT = heading; st.pitchT = 0;
-    st.pos = { x: 0, y: 0 }; st.odo = 0; st.trail = [];
-    logEvent('云台回中 / 里程复位');
+    if (!st.car) return;
+    st.yawT += wrap180(st.car.heading / 100 - st.yawT);
+    st.pitchT = 0;
+    logEvent('云台回中');
   }
   function setLevel(v) {
     cfg.level = clamp(Math.round(v / 10) * 10, 10, 100);
@@ -203,13 +236,12 @@
       case 'G': cycleMode(); break;
       case 'Z': setMode(L.MODE.FOLLOW); break;
       case 'X': setMode(L.MODE.INDEPENDENT); break;
-      case 'C': setMode(L.MODE.PRECISE); break;
       case 'V': setMode(L.MODE.RELAX); break;
       case 'B': recenter(); break;
-      case 'SPACE': setEstop(!st.estop, 0); break;
+      case 'SPACE': setEstop(!st.estop); break;
       case '`': toggleHelp(); break;
       default:
-        if (/^[1-6]$/.test(k)) setMode(MODES[parseInt(k, 10) - 1].id);
+        if (/^[1-4]$/.test(k)) setMode(MODES[parseInt(k, 10) - 1].id);
     }
   });
   input.on('wheel', (d) => setLevel(cfg.level - d * 10));
@@ -223,9 +255,75 @@
     if (edge('a')) toggleFriction();
     if (edge('y')) toggleSpin();
     if (edge('x')) cycleMode();
-    if (edge('back')) setEstop(!st.estop, 0);
+    if (edge('back')) setEstop(!st.estop);
     if (edge('start') && st.mode === L.MODE.RELAX) setMode(st.lastActiveMode);
     padPrev = Object.assign({}, p);
+  }
+
+  /* ---------- 手柄方案 (墨将 彩虹2 PRO, XInput) ----------
+   * RB (背键 M2) 开火, LB (背键 M1) 瞄准微调 (云台速率减半; C 板没有自瞄), L3 / R3 (背键 M3 / M4) 加速 / 减速,
+   * A 摩擦轮, Y 小陀螺, X 无力 / 切回无力前的模式 (开机是跟随), B 云台回中, 十字 ↑↓ 档位、← 跟随、→ 不跟随,
+   * View 急停 (急停中长按解除), Menu 使能 (无力 → 上次的模式; 长按切无力),
+   * LT / RT 底盘左转 / 右转: 发控制帧的 wz (模拟量, 扳得越深越快, 逆时针为正), 云台不动。
+   * 现在的 C 板 robot_cmd.c 第 5 步不用 wz、板间帧 0x110 也没有 wz, 要固件跟着改才转得起来。 */
+  const padCtl = new Pad.PadController({ deadzone: cfg.padDz, expo: cfg.padExpo });
+  const padCtx = {}; // 按下那一刻的状态, 给长按用 (防止"按下触发 → 继续按住又被长按撤销")
+  const buzz = (ms, strong, weak) => { if (cfg.rumble) padCtl.rumble(ms, strong, weak); };
+
+  function padPress(b) {
+    switch (b) {
+      case 'a': toggleFriction(); buzz(st.friction ? 160 : 60, 0.35, 0.6); break;
+      case 'b': recenter(); buzz(60, 0.2); break;
+      case 'x': // 无力 ⇄ 原来的模式: 不跟随进无力再按回不跟随, 跟随回跟随, 开机先回跟随
+        if (st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX); buzz(200, 0.5); }
+        else if (st.estop) toast('急停中: 先长按 View 解除');
+        else { setMode(st.prevMode); buzz(120, 0.5); }
+        break;
+      case 'y': toggleSpin(); buzz(90, 0.4); break;
+      case 'up': setLevel(cfg.level + 10); break;
+      case 'down': setLevel(cfg.level - 10); break;
+      case 'left': setMode(L.MODE.FOLLOW); buzz(60, 0.25); break;
+      case 'right': setMode(L.MODE.INDEPENDENT); buzz(60, 0.25); break;
+      case 'back':
+        padCtx.backWasEstop = st.estop;
+        if (!st.estop) { setEstop(true); buzz(450, 1, 1); } else toast('急停中: 长按 View 约 1 秒解除');
+        break;
+      case 'start':
+        padCtx.startWasActive = st.mode !== L.MODE.RELAX;
+        if (st.estop) toast('急停中: 先长按 View 解除');
+        else if (st.mode === L.MODE.RELAX) { setMode(st.lastActiveMode); buzz(120, 0.5); }
+        break;
+      default: break;
+    }
+  }
+  function padHold(b) {
+    if (b === 'back' && padCtx.backWasEstop && st.estop) { setEstop(false); buzz(150, 0.4); toast('急停已解除, 按 Menu 使能'); }
+    if (b === 'start' && padCtx.startWasActive && st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX); buzz(250, 0.6); }
+  }
+  function onPadEvent(e) {
+    switch (e.type) {
+      case 'connect': logEvent('手柄已接入: ' + e.id, 'ev-ok'); buzz(120, 0.3); break;
+      case 'disconnect':
+        logEvent('手柄断开', 'ev-bad');
+        if (st.mode !== L.MODE.RELAX) { setMode(L.MODE.RELAX, true); logEvent('手柄断开 → 自动切到无力', 'ev-bad'); }
+        toast('手柄断开, 已切到无力模式');
+        break;
+      case 'unsupported':
+        logEvent(`手柄 "${e.id}" 不是标准映射 (mapping="${e.mapping}"), 未启用。彩虹2 PRO 请切到 XInput 模式`, 'ev-warn');
+        toast('手柄不是 XInput 标准映射, 请把彩虹2 PRO 切到 XInput 模式');
+        break;
+      case 'press': padPress(e.btn); break;
+      case 'hold': padHold(e.btn); break;
+      default: break;
+    }
+  }
+  function padSchemeTick(now) {
+    // 页面不可见时浏览器不再刷新手柄数据, 旧快照不能当作输入 (否则车会按最后的摇杆值一直走)
+    if (document.hidden) return null;
+    const gp = Pad.pickPad(navigator.getGamepads ? navigator.getGamepads() : []);
+    const r = padCtl.update(gp, now);
+    r.events.forEach(onPadEvent);
+    return r.state;
   }
 
   /* ===================== 控制循环 ===================== */
@@ -238,7 +336,9 @@
     lastTick = now;
     const keys = cfg.kb ? input.keys : new Set();
     const mouse = input.consumeMouse();
-    const pad = cfg.pad ? input.pollGamepad(0.12) : null;
+    const padScheme = cfg.scheme === 'pad';
+    const pp = padScheme ? padSchemeTick(now) : null;                   // 手柄方案
+    const pad = !padScheme && cfg.pad ? input.pollGamepad(0.12) : null; // 键鼠方案下的辅助手柄 (原来的)
     padEdges(pad);
 
     // ---- 平移输入 ----
@@ -246,68 +346,85 @@
     let fy = (keys.has('A') ? 1 : 0) - (keys.has('D') ? 1 : 0);
     const m = Math.hypot(fx, fy); if (m > 1) { fx /= m; fy /= m; }
     let src = '键鼠';
-    let analog = 1;
     if (joyState.active) { fx = -joyState.y; fy = -joyState.x; src = '虚拟摇杆'; }
     else if (pad && (Math.abs(pad.lx) + Math.abs(pad.ly) > 0)) { fx = -pad.ly; fy = -pad.lx; src = '手柄'; }
-    if (src !== '键鼠') analog = 1;
-    let rot = (keys.has('Q') ? 1 : 0) - (keys.has('E') ? 1 : 0);
-    if (pad) rot += (pad.lb ? 1 : 0) - (pad.rb ? 1 : 0);
+    else if (pp && (pp.lx || pp.ly)) { fx = -pp.ly; fy = -pp.lx; src = '手柄'; }
 
-    const boost = (keys.has('SHIFT') ? 1.5 : 1) * (keys.has('CTRL') ? 0.3 : 1);
-    const scale = (cfg.level / 100) * boost * analog;
+    const boost = (keys.has('SHIFT') || (pp && pp.btn.l3) ? 1.5 : 1) * (keys.has('CTRL') || (pp && pp.btn.r3) ? 0.3 : 1);
+    const scale = (cfg.level / 100) * boost;
     const tvx = clamp(fx * cfg.maxV * scale, -cfg.maxV, cfg.maxV);
     const tvy = clamp(fy * cfg.maxV * scale, -cfg.maxV, cfg.maxV);
-    const twz = clamp(rot * cfg.maxW * Math.max(0.4, cfg.level / 100), -cfg.maxW, cfg.maxW);
 
-    const active = st.mode !== L.MODE.RELAX && !st.estop;
-    if (active) {
-      // RM 风格斜坡: 加速按 acc, 反向/松手按 2*acc 制动
+    // want: 这边要车动 (控制帧带 ENABLE)。control: 车也回了“已使能”。
+    // 车上 IMU 没好 (升温、标定)、云台锁着、急停锁着时车是无力的: 这时速度给 0, 云台目标跟着车回的实际角走,
+    // 车一进闭环就从当前位置开始, 不会转去这段时间攒下来的目标
+    const online = carOnline(now);
+    const want = st.mode !== L.MODE.RELAX && !st.estop;
+    const control = want && online && (st.car.flags & L.FLAG.ENABLE) !== 0;
+    if (control) {
+      // RM 风格斜坡: 加速按 acc, 反向/松手按 2*acc 制动 (底盘板自己还限 3 m/s²)
       const rampV = (cur, tgt) => approach(cur, tgt, cfg.acc * dt * ((Math.sign(tgt) !== Math.sign(cur) || Math.abs(tgt) < Math.abs(cur)) ? 2 : 1));
       st.vx = rampV(st.vx, tvx);
       st.vy = rampV(st.vy, tvy);
-      st.wz = approach(st.wz, twz, cfg.maxW * 4 * dt);
     } else {
-      st.vx = st.vy = st.wz = 0;
+      st.vx = st.vy = 0;
     }
 
     // ---- 云台 ----
-    if (active) {
+    // yaw 是对地角 (IMU), pitch 是编码器角, 和车回的 gimbal_yaw / gimbal_pitch 一样
+    if (control) {
       st.yawT -= mouse.dx * cfg.sens;
       st.pitchT -= mouse.dy * cfg.sens * 0.7;
       if (pad) { st.yawT -= pad.rx * 240 * dt; st.pitchT -= pad.ry * 120 * dt; if (Math.abs(pad.rx) + Math.abs(pad.ry) > 0 && src === '键鼠') src = '手柄'; }
-      st.pitchT = clamp(st.pitchT, -20, 35);
-    } else if (st.car) {
-      // 无力/急停时云台目标跟随实际角度, 使能瞬间不跳变
-      st.yawT = st.car.gimbal_yaw / 100;
+      if (pp) {
+        const fine = pp.btn.lb ? 0.5 : 1; // 按住 LB (M1) 瞄准: 云台速率减半, 便于微调
+        st.yawT -= pp.rx * cfg.padYaw * fine * dt;
+        st.pitchT -= (cfg.padInvY ? -1 : 1) * pp.ry * cfg.padPitch * fine * dt;
+        if ((pp.rx || pp.ry) && src === '键鼠') src = '手柄';
+      }
+      // 手柄方案: 目标不许比车回的实际角领先太多 (见 PAD_YAW_LEAD), 松手就停
+      if (padScheme && online) {
+        const ay = st.car.gimbal_yaw / 100, ap = st.car.gimbal_pitch / 100;
+        st.yawT = ay + clamp(wrap180(st.yawT - ay), -PAD_YAW_LEAD, PAD_YAW_LEAD);
+        st.pitchT = clamp(st.pitchT, ap - PAD_PITCH_LEAD, ap + PAD_PITCH_LEAD);
+      }
+      st.pitchT = clamp(st.pitchT, PITCH_MIN, PITCH_MAX);
+    } else if (online) {
+      st.yawT += wrap180(st.car.gimbal_yaw / 100 - st.yawT);
       st.pitchT = st.car.gimbal_pitch / 100;
     }
     if (st.yawT > 1e5 || st.yawT < -1e5) st.yawT = wrap180(st.yawT);
 
     // ---- 发射 ----
-    const fireBtn = (input.mouse.l && input.locked) || (pad && pad.rt > 0.5);
-    const aim = (input.mouse.r && input.locked) || (pad && pad.lt > 0.5);
-    let fire = false;
-    st.shoot = 0;
-    if (fireBtn && active) {
-      if (st.friction) { fire = true; st.shoot = (input.locked && now - input.mouse.lDown > 250) || (pad && pad.rt > 0.5) ? 2 : 1; }
-      else if (now - fireHint > 2000) { fireHint = now; toast('请先开启摩擦轮 (R)'); }
+    // C 板: 摩擦轮位开着就转 (转速在 robot_cmd_config.h), 再加开火位就拨弹, 按住一直拨; shoot 字段不看
+    const fireBtn = (input.mouse.l && input.locked) || (pad && pad.rt > 0.5) || (pp && pp.btn.rb); // 手柄方案: RB (M2) 按住开火
+    st.fire = false;
+    if (fireBtn && control) {
+      if (st.friction) st.fire = true;
+      else if (now - fireHint > 2000) { fireHint = now; toast(padScheme ? '请先开启摩擦轮 (A)' : '请先开启摩擦轮 (R)'); }
     }
-    st.flags = (active ? L.FLAG.ENABLE : 0) | (st.friction ? L.FLAG.FRICTION : 0) | (fire ? L.FLAG.FIRE : 0) | (aim ? L.FLAG.AIM : 0) | (st.estop ? L.FLAG.ESTOP : 0);
+    // ---- 底盘旋转 (手柄方案 LT 左转 / RT 右转) ----
+    st.wz = 0;
+    if (pp && control) {
+      const on = Pad.PROFILE.triggerOn, trig = (v) => (v > on ? (v - on) / (1 - on) : 0);
+      st.wz = Math.round((trig(pp.lt) - trig(pp.rt)) * cfg.padWz); // mrad/s, 逆时针 (左转) 为正
+      if (st.wz && src === '键鼠') src = '手柄';
+    }
+    st.flags = (want ? L.FLAG.ENABLE : 0) | (st.friction ? L.FLAG.FRICTION : 0) | (st.fire ? L.FLAG.FIRE : 0) | (st.estop ? L.FLAG.ESTOP : 0);
     st.src = src;
 
     // ---- 发送 ----
     if (transport && transport.isOpen) {
-      if (st.estopRepeat > 0) { st.estopRepeat--; tx(L.CMD.ESTOP, { active: st.estop ? 1 : 0, reason: st.estopReason || 0 }); }
+      const carEstop = online && (st.car.flags & L.FLAG.ESTOP) !== 0;
+      if (st.estopRepeat > 0 || (st.estopSync && online && carEstop !== st.estop)) {
+        if (st.estopRepeat > 0) st.estopRepeat--;
+        const seq = tx(L.CMD.ESTOP, { active: st.estop ? 1 : 0, reason: 0 });
+        if (seq !== null) st.estopSeqs.add(seq);
+      }
       tx(L.CMD.CHASSIS_CMD, {
         mode: st.mode, flags: st.flags, vx: st.vx, vy: st.vy, wz: st.wz,
-        yaw: wrap180(st.yawT) * 100, pitch: st.pitchT * 100, speed_level: cfg.level, shoot: st.shoot,
+        yaw: wrap180(st.yawT) * 100, pitch: st.pitchT * 100, speed_level: cfg.level, shoot: st.fire ? 2 : 0,
       });
-      if (cfg.rcRaw) {
-        tx(L.CMD.RC_INPUT, {
-          mouse_x: mouse.dx, mouse_y: mouse.dy, mouse_z: mouse.wheel,
-          press_l: input.mouse.l ? 1 : 0, press_r: input.mouse.r ? 1 : 0, keys: L.keysToMask(keys),
-        });
-      }
       if (now - lastHb >= 200) { lastHb = now; tx(L.CMD.HEARTBEAT, { timestamp: now >>> 0, src: 0, state: st.estop ? 2 : 0 }); }
     }
     mouseViz.dx = mouseViz.dx * 0.6 + mouse.dx; mouseViz.dy = mouseViz.dy * 0.6 + mouse.dy;
@@ -341,10 +458,10 @@
 
   const KEY_LAYOUT = [
     // [key, label, col, span, row]
-    ['Q', '左旋', 3, 2, 1], ['W', '前进', 5, 2, 1], ['E', '右旋', 7, 2, 1], ['R', '摩擦轮', 9, 2, 1],
-    ['1', '无力', 13, 2, 1], ['2', '跟随', 15, 2, 1], ['3', '陀螺', 17, 2, 1], ['4', '独立', 19, 2, 1], ['5', '精准', 21, 2, 1], ['6', '自主', 23, 2, 1],
+    ['W', '前进', 5, 2, 1], ['R', '摩擦轮', 9, 2, 1],
+    ['1', '无力', 13, 2, 1], ['2', '跟随', 15, 2, 1], ['3', '陀螺', 17, 2, 1], ['4', '不跟随', 19, 2, 1],
     ['A', '左移', 4, 2, 2], ['S', '后退', 6, 2, 2], ['D', '右移', 8, 2, 2], ['F', '小陀螺', 10, 2, 2], ['G', '切模式', 12, 2, 2],
-    ['SHIFT', '加速', 1, 4, 3], ['Z', '跟随', 5, 2, 3], ['X', '独立', 7, 2, 3], ['C', '精准', 9, 2, 3], ['V', '无力', 11, 2, 3], ['B', '回中', 13, 2, 3],
+    ['SHIFT', '加速', 1, 4, 3], ['Z', '跟随', 5, 2, 3], ['X', '不跟随', 7, 2, 3], ['V', '无力', 11, 2, 3], ['B', '回中', 13, 2, 3],
     ['CTRL', '减速', 1, 3, 4], ['SPACE', '急停', 7, 12, 4],
   ];
   function buildKeys() {
@@ -365,34 +482,45 @@
 
   function bindParams() {
     const P = [
-      ['maxv', 'maxV', (v) => v + ' mm/s'], ['maxw', 'maxW', (v) => (v / 1000).toFixed(2) + ' rad/s'],
-      ['spin', 'spin', (v) => (v / 1000).toFixed(2) + ' rad/s'], ['acc', 'acc', (v) => (v / 1000).toFixed(1) + ' m/s²'],
-      ['sens', 'sens', (v) => (+v).toFixed(2) + ' °/px'], ['rate', 'rate', (v) => v + ' Hz'], ['fs', 'fs', (v) => v + ' ms'],
+      ['maxv', 'maxV', (v) => v + ' mm/s'], ['acc', 'acc', (v) => (v / 1000).toFixed(2) + ' m/s²'],
+      ['sens', 'sens', (v) => (+v).toFixed(2) + ' °/px'], ['rate', 'rate', (v) => v + ' Hz'],
+      ['pyaw', 'padYaw', (v) => v + ' °/s'], ['ppitch', 'padPitch', (v) => v + ' °/s'], ['pwz', 'padWz', (v) => (v / 1000).toFixed(2) + ' rad/s'],
+      ['pdz', 'padDz', (v) => (v * 100).toFixed(0) + ' %'], ['pexpo', 'padExpo', (v) => (+v).toFixed(2)],
     ];
     P.forEach(([id, key, fmt]) => {
       const inp = $('p-' + id);
       inp.value = cfg[key];
       const upd = () => {
-        const v = parseFloat(inp.value);
+        const v = parseFloat(inp.value);   // 存过的值超出滑条范围时, 浏览器已经把它限到范围里
         cfg[key] = v;
         $('pv-' + id).textContent = fmt(v);
         inp.style.setProperty('--p', ((v - inp.min) / (inp.max - inp.min)) * 100 + '%');
       };
-      inp.addEventListener('input', () => { upd(); saveCfg(); if (key === 'rate') restartControl(); });
-      inp.addEventListener('change', () => { if (key !== 'sens' && key !== 'rate') pushParams(); });
+      inp.addEventListener('input', () => {
+        upd(); saveCfg();
+        if (key === 'rate') restartControl();
+        if (key === 'padDz' || key === 'padExpo') padCtl.setOptions({ deadzone: cfg.padDz, expo: cfg.padExpo });
+      });
       upd();
     });
-    $('btn-push-params').onclick = () => { if (!transport) return toast('请先连接'); pushParams(); logEvent('参数已下发'); };
   }
 
   function bindToggles() {
-    const T = [['tgl-rcraw', 'rcRaw'], ['tgl-kb', 'kb'], ['tgl-pad', 'pad']];
+    const T = [['tgl-kb', 'kb'], ['tgl-pad', 'pad'], ['tgl-padinv', 'padInvY'], ['tgl-rumble', 'rumble']];
     T.forEach(([id, key]) => {
       const el = $(id);
       el.classList.toggle('on', !!cfg[key]);
       el.onclick = () => { cfg[key] = !cfg[key]; el.classList.toggle('on', cfg[key]); saveCfg(); };
     });
     $('tgl-fric').onclick = toggleFriction;
+  }
+
+  function setScheme(s) {
+    cfg.scheme = s === 'pad' ? 'pad' : 'kbm';
+    saveCfg();
+    document.documentElement.dataset.scheme = cfg.scheme;
+    $('sel-scheme').value = cfg.scheme;
+    if (cfg.scheme === 'pad') input.exitLock();
   }
 
   function toggleHelp() { $('help').classList.toggle('hidden'); }
@@ -414,13 +542,7 @@
   const fg = field.getContext('2d');
   let colors = null;
   const getColors = () => colors || (colors = { accent: css('--accent'), rgb: css('--accent-rgb'), ok: css('--ok'), warn: css('--warn'), bad: css('--bad'), dim: css('--dim') });
-  const OBSTACLES = [
-    { x: 2.2, y: 1.6, w: 0.8, h: 0.8 }, { x: -2.6, y: 1.2, w: 0.4, h: 1.8 }, { x: -1.5, y: -2.4, w: 2.0, h: 0.35 },
-    { x: 3.4, y: -1.8, w: 0.6, h: 1.4 }, { x: 0, y: 4.2, w: 3, h: 0.3 }, { x: -4.5, y: -0.5, w: 0.8, h: 0.8 },
-  ];
-  // 世界系: X 右, Y 上, 角度 θ 从"上"逆时针; 前向 = (-sinθ, cosθ)
-  const fwd = (t) => ({ x: -Math.sin(t), y: Math.cos(t) });
-
+  // 世界系: X 右, Y 上, 角度从"上"逆时针为正 (和车回的 heading、gimbal_yaw 一样)
   function drawField(dtS) {
     const dpr = window.devicePixelRatio || 1;
     const W = field.clientWidth, H = field.clientHeight;
@@ -430,37 +552,24 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
 
-    const online = st.car && performance.now() - st.carT < 500;
+    // C 板只回底盘航向和云台角, 不知道底盘速度: 车画在中间不动, 只转航向和云台; 20 Hz 的角度在这里插值显示
+    const now = performance.now();
+    const online = carOnline(now);
     const car = st.car;
-    // ---- 位姿预测/航位推算 ----
-    let vxs = 0, vys = 0, wzs = 0;
     if (online) {
-      vxs = car.vx / 1000; vys = car.vy / 1000; wzs = car.wz / 1000;
-      st.headPred += (wzs / DEG) * dtS;
-      const gTarget = car.gimbal_yaw / 100;
-      st.gyawDisp += wrap180(gTarget - st.gyawDisp) * Math.min(1, dtS * 18);
-      const gy = st.gyawDisp * DEG;
-      const f = fwd(gy), l = fwd(gy + Math.PI / 2);
-      const wx = vxs * f.x + vys * l.x, wy = vxs * f.y + vys * l.y;
-      st.pos.x += wx * dtS; st.pos.y += wy * dtS;
-      st.odo += Math.hypot(wx, wy) * dtS;
-      const lt = st.trail[st.trail.length - 1];
-      if (!lt || Math.hypot(lt.x - st.pos.x, lt.y - st.pos.y) > 0.04) { st.trail.push({ x: st.pos.x, y: st.pos.y }); if (st.trail.length > 600) st.trail.shift(); }
+      st.headDisp += wrap180(car.heading / 100 - st.headDisp) * Math.min(1, dtS * 18);
+      st.gyawDisp += wrap180(car.gimbal_yaw / 100 - st.gyawDisp) * Math.min(1, dtS * 18);
     }
-    const heading = st.headPred * DEG;
+    const heading = st.headDisp * DEG;
     const gyaw = st.gyawDisp * DEG;
 
     const S = Math.max(40, Math.min(W, H) / 7.5); // px / m
-    if (!st.cam) st.cam = { x: 0, y: 0 };
-    const camT = cfg.follow ? st.pos : { x: 0, y: 0 };
-    st.cam.x += (camT.x - st.cam.x) * Math.min(1, dtS * 6);
-    st.cam.y += (camT.y - st.cam.y) * Math.min(1, dtS * 6);
-    const cx = W / 2, cy = H / 2;
-    const sx = (x) => cx + (x - st.cam.x) * S;
-    const sy = (y) => cy - (y - st.cam.y) * S;
+    const px = W / 2, py = H / 2;
+    const sx = (x) => px + x * S;
+    const sy = (y) => py - y * S;
 
-    // ---- 网格 ----
-    const x0 = st.cam.x - W / 2 / S, x1 = st.cam.x + W / 2 / S, y0 = st.cam.y - H / 2 / S, y1 = st.cam.y + H / 2 / S;
+    // ---- 网格 (0.5 m 一格, 北朝上) ----
+    const x0 = -W / 2 / S, x1 = W / 2 / S, y0 = -H / 2 / S, y1 = H / 2 / S;
     g.lineWidth = 1;
     for (let gx = Math.floor(x0 * 2) / 2; gx <= x1; gx += 0.5) {
       const major = Math.abs(gx - Math.round(gx)) < 1e-6;
@@ -472,85 +581,24 @@
       g.strokeStyle = major ? 'rgba(110,150,200,.13)' : 'rgba(110,150,200,.05)';
       g.beginPath(); g.moveTo(0, Math.round(sy(gy2)) + 0.5); g.lineTo(W, Math.round(sy(gy2)) + 0.5); g.stroke();
     }
-    // 原点 / 基地
-    g.save(); g.translate(sx(0), sy(0));
-    g.strokeStyle = `rgba(${C.rgb},.35)`; g.lineWidth = 2;
-    g.beginPath(); for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2 + Math.PI / 6; g.lineTo(Math.cos(a) * 0.75 * S, Math.sin(a) * 0.75 * S); } g.closePath(); g.stroke();
-    g.fillStyle = `rgba(${C.rgb},.05)`; g.fill();
-    g.fillStyle = `rgba(${C.rgb},.5)`; g.font = '600 11px ' + css('--mono'); g.textAlign = 'center'; g.fillText('BASE', 0, 4);
-    g.restore();
-    // 障碍
-    OBSTACLES.forEach((o) => {
-      const px = sx(o.x - o.w / 2), py = sy(o.y + o.h / 2);
-      g.fillStyle = 'rgba(70,90,120,.22)'; g.strokeStyle = 'rgba(140,170,210,.35)'; g.lineWidth = 1.2;
-      g.fillRect(px, py, o.w * S, o.h * S); g.strokeRect(px + 0.5, py + 0.5, o.w * S, o.h * S);
-      g.save(); g.beginPath(); g.rect(px, py, o.w * S, o.h * S); g.clip();
-      g.strokeStyle = 'rgba(140,170,210,.08)';
-      for (let d = -o.h * S; d < o.w * S; d += 8) { g.beginPath(); g.moveTo(px + d, py + o.h * S); g.lineTo(px + d + o.h * S, py); g.stroke(); }
-      g.restore();
-    });
-
-    // ---- 轨迹 ----
-    if (st.trail.length > 1) {
-      for (let i = 1; i < st.trail.length; i++) {
-        const a = i / st.trail.length;
-        g.strokeStyle = `rgba(${C.rgb},${(a * 0.55).toFixed(3)})`; g.lineWidth = 1 + a * 2;
-        g.beginPath(); g.moveTo(sx(st.trail[i - 1].x), sy(st.trail[i - 1].y)); g.lineTo(sx(st.trail[i].x), sy(st.trail[i].y)); g.stroke();
-      }
-    }
-
-    // ---- 弹丸 ----
-    const now = performance.now();
-    if (online && (car.flags & L.FLAG.FIRE) && (car.flags & L.FLAG.FRICTION)) {
-      const interval = st.shoot === 2 ? 80 : 300;
-      if (now - st.lastShot > interval) {
-        st.lastShot = now;
-        const pitchF = Math.cos((car.gimbal_pitch / 100) * DEG);
-        const f = fwd(gyaw);
-        st.bullets.push({ x: st.pos.x + f.x * 0.42, y: st.pos.y + f.y * 0.42, vx: f.x * 16 * pitchF, vy: f.y * 16 * pitchF, life: 0.7, flash: 1 });
-      }
-    }
-    st.bullets = st.bullets.filter((b) => (b.life -= dtS) > 0);
-    st.bullets.forEach((b) => {
-      b.x += b.vx * dtS; b.y += b.vy * dtS;
-      g.fillStyle = '#d8ff6a'; g.shadowColor = '#b8ff3a'; g.shadowBlur = 10;
-      g.beginPath(); g.arc(sx(b.x), sy(b.y), 3, 0, Math.PI * 2); g.fill();
-      g.shadowBlur = 0;
-    });
 
     // ---- 车 ----
-    const px = sx(st.pos.x), py = sy(st.pos.y);
-    const aimOn = online && (car.flags & L.FLAG.AIM);
-    // 视野锥
+    // 视野锥 (云台朝向)
     g.save(); g.translate(px, py); g.rotate(-gyaw);
     const fovR = 3.2 * S, fov = 22 * DEG;
     const grd = g.createRadialGradient(0, 0, 10, 0, 0, fovR);
-    grd.addColorStop(0, `rgba(${C.rgb},${aimOn ? 0.32 : 0.18})`); grd.addColorStop(1, `rgba(${C.rgb},0)`);
+    grd.addColorStop(0, `rgba(${C.rgb},0.18)`); grd.addColorStop(1, `rgba(${C.rgb},0)`);
     g.fillStyle = grd;
     g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, fovR, -Math.PI / 2 - fov, -Math.PI / 2 + fov); g.closePath(); g.fill();
     g.restore();
 
-    // 速度矢量 (世界系)
-    if (online) {
-      const f = fwd(gyaw), l = fwd(gyaw + Math.PI / 2);
-      const wx = vxs * f.x + vys * l.x, wy = vxs * f.y + vys * l.y;
-      const mag = Math.hypot(wx, wy);
-      if (mag > 0.05) {
-        const ex = px + wx * S * 0.6, ey = py - wy * S * 0.6;
-        g.strokeStyle = C.ok; g.lineWidth = 2.5; g.shadowColor = C.ok; g.shadowBlur = 8;
-        g.beginPath(); g.moveTo(px, py); g.lineTo(ex, ey); g.stroke();
-        const a = Math.atan2(ey - py, ex - px);
-        g.fillStyle = C.ok; g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex - 9 * Math.cos(a - 0.4), ey - 9 * Math.sin(a - 0.4)); g.lineTo(ex - 9 * Math.cos(a + 0.4), ey - 9 * Math.sin(a + 0.4)); g.closePath(); g.fill();
-        g.shadowBlur = 0;
-      }
-    }
-
     // 底盘
     g.save(); g.translate(px, py); g.rotate(-heading);
     const cw = 0.46 * S, ch = 0.52 * S;
-    if (online && Math.abs(wzs) > 2.5) {
+    // 车回的是使能的小陀螺: 画转动的弧 (底盘板上小陀螺逆时针转)
+    if (online && car.mode === L.MODE.SPIN && (car.flags & L.FLAG.ENABLE)) {
       g.strokeStyle = `rgba(${C.rgb},.5)`; g.lineWidth = 2;
-      for (let i = 0; i < 3; i++) { const a0 = i * (Math.PI * 2 / 3) + now / 120 * Math.sign(-wzs); g.beginPath(); g.arc(0, 0, 0.42 * S, a0, a0 + 1.1); g.stroke(); }
+      for (let i = 0; i < 3; i++) { const a0 = i * (Math.PI * 2 / 3) - now / 120; g.beginPath(); g.arc(0, 0, 0.42 * S, a0, a0 + 1.1); g.stroke(); }
     }
     g.shadowColor = `rgba(${C.rgb},.6)`; g.shadowBlur = 16;
     g.fillStyle = '#13213a'; g.strokeStyle = `rgba(${C.rgb},.95)`; g.lineWidth = 2;
@@ -568,8 +616,7 @@
       g.save(); g.beginPath(); g.rect(wx2 - wW / 2, wy2 - wH / 2, wW, wH); g.clip();
       g.strokeStyle = '#8a9ab3';
       const dir = ix * iy;
-      const ph = (now / 40) % 6;
-      for (let k = -3; k < 5; k++) { const yy = wy2 - wH / 2 + k * 5 + (online && Math.abs(vxs) > 0.05 ? ph * Math.sign(vxs) : 0); g.beginPath(); g.moveTo(wx2 - wW / 2, yy); g.lineTo(wx2 + wW / 2, yy + dir * 4); g.stroke(); }
+      for (let k = -3; k < 5; k++) { const yy = wy2 - wH / 2 + k * 5; g.beginPath(); g.moveTo(wx2 - wW / 2, yy); g.lineTo(wx2 + wW / 2, yy + dir * 4); g.stroke(); }
       g.restore();
     });
     // 前向标识
@@ -581,8 +628,6 @@
     g.fillStyle = '#1c2d4a'; g.strokeStyle = '#e6f2ff'; g.lineWidth = 1.5;
     g.beginPath(); g.arc(0, 0, 0.14 * S, 0, Math.PI * 2); g.fill(); g.stroke();
     g.fillStyle = '#e6f2ff'; roundRect(g, -3, -0.42 * S, 6, 0.3 * S, 2); g.fill();
-    const recentShot = now - st.lastShot < 60;
-    if (recentShot) { g.fillStyle = '#fff6b0'; g.shadowColor = '#ffd04a'; g.shadowBlur = 20; g.beginPath(); g.arc(0, -0.45 * S, 6, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0; }
     g.restore();
 
     if (!online) {
@@ -626,31 +671,38 @@
     g.font = '600 12px ' + mono; g.fillStyle = '#fff'; g.textAlign = 'center';
     g.fillText(comp.toFixed(1) + '°', W / 2, ty + 58);
 
-    // ---- 右侧 pitch 梯 ----
+    // ---- 右侧 pitch 梯 (编码器角): 红线是软限位, 空心三角是目标 ----
     const pitch = online ? st.car.gimbal_pitch / 100 : 0;
     const lx = W - 46, lcy = H / 2, lh = Math.min(220, H * 0.45);
+    const ly = (d) => lcy - (d - pitch) * (lh / 60);
     g.fillStyle = 'rgba(6,10,16,.55)'; roundRect(g, lx - 20, lcy - lh / 2, 52, lh, 6); g.fill();
     g.save(); g.beginPath(); g.rect(lx - 20, lcy - lh / 2, 52, lh); g.clip();
     g.font = '10px ' + mono; g.textAlign = 'left';
     for (let d = -40; d <= 40; d += 5) {
-      const y = lcy - (d - pitch) * (lh / 60);
+      const y = ly(d);
       g.strokeStyle = d === 0 ? C.accent : 'rgba(200,220,245,.45)';
       g.beginPath(); g.moveTo(lx - 12, y); g.lineTo(lx - (d % 10 ? 6 : 0), y); g.stroke();
       if (d % 10 === 0) { g.fillStyle = 'rgba(200,220,245,.7)'; g.fillText((d > 0 ? '+' : '') + d, lx + 3, y + 3); }
     }
+    g.strokeStyle = C.bad; g.lineWidth = 2;
+    [PITCH_MIN, PITCH_MAX].forEach((d) => { g.beginPath(); g.moveTo(lx - 18, ly(d)); g.lineTo(lx + 28, ly(d)); g.stroke(); });
+    if (online) {
+      const yt = ly(st.pitchT);
+      g.strokeStyle = C.accent; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(lx + 16, yt); g.lineTo(lx + 26, yt - 5); g.lineTo(lx + 26, yt + 5); g.closePath(); g.stroke();
+    }
+    g.lineWidth = 1;
     g.restore();
     g.fillStyle = C.accent; g.beginPath(); g.moveTo(lx - 22, lcy); g.lineTo(lx - 30, lcy - 5); g.lineTo(lx - 30, lcy + 5); g.closePath(); g.fill();
     g.font = '600 11px ' + mono; g.textAlign = 'center'; g.fillStyle = '#fff'; g.fillText('P ' + pitch.toFixed(1) + '°', lx + 6, lcy + lh / 2 + 16);
 
-    // ---- 准星 (鼠标锁定时) ----
-    if (input.locked) {
+    // ---- 准星 (鼠标锁定 / 手柄方案已接手柄) ----
+    if (input.locked || (cfg.scheme === 'pad' && padCtl.state)) {
       const sp = 8 + Math.min(22, (Math.abs(st.vx) + Math.abs(st.vy)) / 220);
-      const aim = input.mouse.r;
-      g.strokeStyle = aim ? C.bad : '#ffffff'; g.lineWidth = 2; g.shadowColor = aim ? C.bad : `rgba(${C.rgb},1)`; g.shadowBlur = 6;
+      g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.shadowColor = `rgba(${C.rgb},1)`; g.shadowBlur = 6;
       const cx = W / 2, cy = H / 2;
       [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => { g.beginPath(); g.moveTo(cx + dx * sp, cy + dy * sp); g.lineTo(cx + dx * (sp + 10), cy + dy * (sp + 10)); g.stroke(); });
       g.beginPath(); g.arc(cx, cy, 1.8, 0, Math.PI * 2); g.fillStyle = g.strokeStyle; g.fill();
-      if (aim) { g.strokeRect(cx - 34, cy - 24, 68, 48); g.font = '600 10px ' + mono; g.fillText('AIM', cx, cy - 30); }
       g.shadowBlur = 0;
     }
 
@@ -665,24 +717,98 @@
     g.font = '600 11px ' + mono; g.fillStyle = 'rgba(200,220,245,.6)'; g.fillText(m.en, 28 + nameW + 12, H - 47);
     g.fillStyle = 'rgba(200,220,245,.85)'; g.font = '11px ' + mono;
     const fl = [];
-    if (st.friction) fl.push('FRIC'); if (st.flags & L.FLAG.FIRE) fl.push('FIRE'); if (st.flags & L.FLAG.AIM) fl.push('AIM');
+    if (st.friction) fl.push('FRIC'); if (st.fire) fl.push('FIRE');
     g.fillText(`LV ${cfg.level}%  ${fl.join(' ') || '—'}`, 28, H - 26);
 
-    // ---- 右下速度 ----
-    const car = st.car;
-    g.textAlign = 'right';
-    g.fillStyle = 'rgba(6,10,16,.6)'; roundRect(g, W - 214, H - 76, 200, 62, 8); g.fill();
-    g.fillStyle = '#fff'; g.font = '700 24px ' + mono;
-    const spd = online ? Math.hypot(car.vx, car.vy) / 1000 : 0;
-    g.fillText(spd.toFixed(2), W - 70, H - 42);
-    g.font = '11px ' + mono; g.fillStyle = 'rgba(200,220,245,.6)'; g.fillText('m/s', W - 26, H - 42);
-    g.fillStyle = 'rgba(200,220,245,.85)';
-    g.fillText(`ω ${online ? (car.wz / 1000).toFixed(2) : '0.00'} rad/s`, W - 26, H - 24);
-
-    // ---- 左上坐标 ----
+    // ---- 左上 ----
     g.textAlign = 'left'; g.font = '11px ' + mono; g.fillStyle = 'rgba(200,220,245,.55)';
-    g.fillText(`X ${st.pos.x.toFixed(2)}  Y ${st.pos.y.toFixed(2)} m`, 14, 24);
-    g.fillText(`${fps.toFixed(0)} FPS  ·  ${cfg.rate} Hz TX`, 14, 40);
+    g.fillText(`${fps.toFixed(0)} FPS  ·  ${cfg.rate} Hz TX`, 14, 24);
+  }
+
+  /* ===================== 渲染: 手柄示意 (彩虹2 PRO, Xbox 布局: 左摇杆在上, 右摇杆在下) ===================== */
+  // 右侧映射表: [按键 (可多个), 键名, 功能]; 按下时整行高亮
+  const PAD_MAP = [
+    [['lx'], 'LS', '平移'], [['rx'], 'RS', '云台'],
+    [['rb'], 'RB / M2', '开火 (按住一直拨)'], [['lb'], 'LB / M1', '瞄准 · 云台减速'],
+    [['lt', 'rt'], 'LT / RT', '底盘左转 / 右转'], [['l3', 'r3'], 'L3 / R3', '加速 / 减速'],
+    [['a'], 'A', '摩擦轮'], [['y'], 'Y', '小陀螺'],
+    [['x'], 'X', '无力 ⇄ 原模式'], [['b'], 'B', '云台回中'],
+    [['up', 'down'], '↑ / ↓', '速度档位'], [['left', 'right'], '← / →', '跟随 / 不跟随'],
+    [['back'], 'View', '急停 (长按解除)'], [['start'], 'Menu', '使能 (长按无力)'],
+  ];
+  function buildPadMap() {
+    $('pad-map').innerHTML = PAD_MAP.map(([, k, t], i) => `<div data-i="${i}"><kbd>${k}</kbd><span>${t}</span></div>`).join('');
+  }
+  let padMapEls = null;
+  function drawPadViz() {
+    const p = padCtl.state;
+    const B = p ? p.btn : {};
+    if (!padMapEls) padMapEls = Array.from($('pad-map').children);
+    PAD_MAP.forEach(([bs], i) => {
+      const d = !!p && bs.some((n) => (n === 'lx' ? (p.lx || p.ly) : n === 'rx' ? (p.rx || p.ry) : B[n]));
+      padMapEls[i].classList.toggle('down', d);
+    });
+    padMapEls[12].classList.toggle('latched', st.estop);
+    padMapEls[6].classList.toggle('latched', st.friction);
+    padMapEls[7].classList.toggle('latched', st.mode === L.MODE.SPIN);
+
+    const c = $('padviz');
+    if (!c || c.clientWidth < 40 || c.clientHeight < 40) return;
+    const { g, w, h } = prepCanvas(c);
+    const C = getColors(), mono = css('--mono');
+    // 虚拟坐标 300 x 190, 等比缩放居中
+    const k = Math.min(w / 300, h / 190);
+    g.save(); g.translate((w - 300 * k) / 2, (h - 190 * k) / 2); g.scale(k, k);
+    const txt = (t, x, y, col, size) => { g.font = `700 ${size || 9}px ${mono}`; g.fillStyle = col; g.textAlign = 'center'; g.fillText(t, x, y); };
+    const btn = (x, y, r, down, t) => {
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+      g.fillStyle = down ? C.accent : '#141f31';
+      if (down) { g.shadowColor = C.accent; g.shadowBlur = 10; }
+      g.fill(); g.shadowBlur = 0;
+      g.strokeStyle = down ? C.accent : 'rgba(140,170,210,.5)'; g.lineWidth = 1.2; g.stroke();
+      if (t) txt(t, x, y + 3.5, down ? '#04121b' : '#a9b8cc');
+    };
+    const bar = (x, y, ww, hh, v, down, t) => {
+      g.fillStyle = '#141f31'; roundRect(g, x, y, ww, hh, hh / 2); g.fill();
+      if (v > 0) { g.fillStyle = down ? C.accent : 'rgba(140,170,210,.5)'; roundRect(g, x, y, Math.max(hh, ww * v), hh, hh / 2); g.fill(); }
+      g.strokeStyle = 'rgba(140,170,210,.45)'; g.lineWidth = 1; roundRect(g, x, y, ww, hh, hh / 2); g.stroke();
+      txt(t, x + ww / 2, y + hh - 3, v > 0.5 ? '#04121b' : '#a9b8cc', 8);
+    };
+    // 扳机 (底盘左转 / 右转, 模拟量) + 肩键
+    bar(40, 4, 70, 13, p ? p.lt : 0, B.lt, 'LT'); bar(190, 4, 70, 13, p ? p.rt : 0, B.rt, 'RT');
+    bar(40, 21, 70, 12, B.lb ? 1 : 0, B.lb, 'LB'); bar(190, 21, 70, 12, B.rb ? 1 : 0, B.rb, 'RB');
+    // 机身
+    g.fillStyle = '#0e1624'; g.strokeStyle = 'rgba(140,170,210,.4)'; g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(70, 40); g.lineTo(230, 40);
+    g.bezierCurveTo(268, 40, 290, 110, 292, 172); g.quadraticCurveTo(262, 190, 236, 150);
+    g.lineTo(64, 150); g.quadraticCurveTo(38, 190, 8, 172);
+    g.bezierCurveTo(10, 110, 32, 40, 70, 40); g.closePath(); g.fill(); g.stroke();
+    // 摇杆: 左上 / 右下
+    const stickViz = (x, y, sx, sy, down, t) => {
+      g.beginPath(); g.arc(x, y, 20, 0, Math.PI * 2); g.fillStyle = '#0a111c'; g.fill();
+      g.strokeStyle = down ? C.accent : 'rgba(140,170,210,.5)'; g.lineWidth = down ? 2.2 : 1.2; g.stroke();
+      const moving = sx || sy;
+      g.beginPath(); g.arc(x + sx * 11, y + sy * 11, 9, 0, Math.PI * 2);
+      g.fillStyle = moving ? C.accent : '#5c6b85'; if (moving) { g.shadowColor = C.accent; g.shadowBlur = 10; } g.fill(); g.shadowBlur = 0;
+      txt(t, x, y + 33, 'rgba(200,220,245,.55)', 8);
+    };
+    stickViz(75, 72, p ? p.lx : 0, p ? p.ly : 0, B.l3, 'LS');
+    stickViz(195, 116, p ? p.rx : 0, p ? p.ry : 0, B.r3, 'RS');
+    // 十字键
+    const dx = 108, dy = 116, a = 9;
+    [['up', 0, -1], ['down', 0, 1], ['left', -1, 0], ['right', 1, 0]].forEach(([n, ix, iy]) => {
+      const x0 = dx + ix * a - a / 2, y0 = dy + iy * a - a / 2;
+      g.fillStyle = B[n] ? C.accent : '#141f31'; g.fillRect(x0, y0, a, a);
+      g.strokeStyle = 'rgba(140,170,210,.5)'; g.lineWidth = 1; g.strokeRect(x0, y0, a, a);
+    });
+    // ABXY
+    const bx = 228, by = 72;
+    btn(bx, by - 16, 8, B.y, 'Y'); btn(bx - 16, by, 8, B.x, 'X'); btn(bx + 16, by, 8, B.b, 'B'); btn(bx, by + 16, 8, B.a, 'A');
+    // View / HOME / Menu
+    btn(128, 64, 5.5, B.back); btn(172, 64, 5.5, B.start); btn(150, 52, 7, B.home);
+    txt('View', 128, 80, st.estop ? C.bad : 'rgba(200,220,245,.55)', 7); txt('Menu', 172, 80, 'rgba(200,220,245,.55)', 7);
+    g.restore();
   }
 
   /* ===================== 渲染: 仪表 / 曲线 ===================== */
@@ -692,49 +818,38 @@
     const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
     return { g, w, h };
   }
-  function drawGauge(c, label, val, cmd, max, unit, digits) {
-    const { g, w, h } = prepCanvas(c);
-    const C = getColors(), mono = css('--mono');
-    const cx = w / 2, cy = h * 0.6, r = Math.min(w / 2 - 8, h * 0.5);
-    const a0 = Math.PI * 0.8, a1 = Math.PI * 2.2, mid = Math.PI * 1.5;
-    const ang = (v) => mid + clamp(v / max, -1, 1) * (a1 - mid);
-    g.lineCap = 'round';
-    g.strokeStyle = '#1b2638'; g.lineWidth = 7; g.beginPath(); g.arc(cx, cy, r, a0, a1); g.stroke();
-    for (let i = 0; i <= 10; i++) { const a = a0 + (a1 - a0) * (i / 10); g.strokeStyle = i === 5 ? 'rgba(200,220,245,.6)' : 'rgba(200,220,245,.2)'; g.lineWidth = 1; g.beginPath(); g.moveTo(cx + Math.cos(a) * (r - 9), cy + Math.sin(a) * (r - 9)); g.lineTo(cx + Math.cos(a) * (r - 13), cy + Math.sin(a) * (r - 13)); g.stroke(); }
-    const av = ang(val);
-    g.strokeStyle = C.accent; g.shadowColor = C.accent; g.shadowBlur = 10; g.lineWidth = 7;
-    g.beginPath(); if (av >= mid) g.arc(cx, cy, r, mid, av); else g.arc(cx, cy, r, av, mid); g.stroke();
-    g.shadowBlur = 0;
-    // 指令标记
-    const ac = ang(cmd);
-    g.fillStyle = C.warn; g.beginPath(); g.arc(cx + Math.cos(ac) * (r + 0.5), cy + Math.sin(ac) * (r + 0.5), 3.2, 0, Math.PI * 2); g.fill();
-    g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = '700 15px ' + mono;
-    g.fillText(val.toFixed(digits), cx, cy + 3);
-    g.font = '10px ' + mono; g.fillStyle = C.dim; g.fillText(unit, cx, cy + 16);
-    g.font = '600 11px ' + css('--sans'); g.fillStyle = '#b9c8dc'; g.fillText(label, cx, h - 2);
-  }
+  // 云台曲线: 上 yaw、下 pitch, 每收到一帧 CAR_STATUS 记一个点 (st.hist), 各自按 10 s 里的最小、最大值缩放
   function drawChart() {
     const { g, w, h } = prepCanvas($('chart'));
     const C = getColors(), mono = css('--mono');
-    g.strokeStyle = 'rgba(110,150,200,.12)'; g.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) { const y = Math.round((h - 1) * i / 4) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-    for (let i = 0; i <= 10; i++) { const x = Math.round((w - 1) * i / 10) + 0.5; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
     const now = performance.now(), span = 10000;
-    const H2 = h / 2 - 4;
-    const line = (key, color, norm, width) => {
-      g.strokeStyle = color; g.lineWidth = width; g.beginPath();
-      let started = false;
-      st.hist.forEach((p) => {
-        const x = w - ((now - p.t) / span) * w, y = h / 2 - clamp(p[key] / norm, -1, 1) * H2;
-        if (!started) { g.moveTo(x, y); started = true; } else g.lineTo(x, y);
-      });
-      g.stroke();
+    const panel = (y0, ph, kT, kA, minSpan, label) => {
+      let lo = Infinity, hi = -Infinity;
+      st.hist.forEach((p) => { lo = Math.min(lo, p[kT], p[kA]); hi = Math.max(hi, p[kT], p[kA]); });
+      if (lo > hi) { lo = -minSpan / 2; hi = minSpan / 2; }
+      const mid = (lo + hi) / 2, half = (Math.max(minSpan, hi - lo) / 2) * 1.15;
+      lo = mid - half; hi = mid + half;
+      const Y = (v) => y0 + ph - ((v - lo) / (hi - lo)) * ph;
+      g.strokeStyle = 'rgba(110,150,200,.12)'; g.lineWidth = 1;
+      for (let i = 0; i <= 2; i++) { const y = Math.round(y0 + (ph - 1) * i / 2) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+      for (let i = 0; i <= 10; i++) { const x = Math.round((w - 1) * i / 10) + 0.5; g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y0 + ph); g.stroke(); }
+      const line = (key, color, width) => {
+        g.strokeStyle = color; g.lineWidth = width; g.beginPath();
+        st.hist.forEach((p, i) => {
+          const x = w - ((now - p.t) / span) * w;
+          if (i === 0) g.moveTo(x, Y(p[key])); else g.lineTo(x, Y(p[key]));
+        });
+        g.stroke();
+      };
+      line(kT, C.accent, 1.5);
+      line(kA, C.ok, 2);
+      g.font = '9px ' + mono; g.fillStyle = C.dim; g.textAlign = 'left';
+      g.fillText(`${label} ${hi.toFixed(1)}°`, 4, y0 + 10);
+      g.fillText(`${lo.toFixed(1)}°`, 4, y0 + ph - 3);
     };
-    line('wz', C.warn, cfg.maxW, 1.2);
-    line('vxc', C.accent, cfg.maxV, 1.5);
-    line('vx', C.ok, cfg.maxV, 2);
-    g.font = '9px ' + mono; g.fillStyle = C.dim; g.textAlign = 'left';
-    g.fillText('+' + (cfg.maxV / 1000).toFixed(1) + ' m/s', 4, 11); g.fillText('-' + (cfg.maxV / 1000).toFixed(1), 4, h - 4);
+    const ph = h / 2 - 3;
+    panel(0, ph, 'yT', 'y', 4, 'yaw');
+    panel(h - ph, ph, 'pT', 'p', 2, 'pitch');
   }
 
   /* ===================== 渲染: 文本面板 ===================== */
@@ -745,27 +860,33 @@
     // 指令区 (每帧)
     $('o-vx').textContent = Math.round(st.vx);
     $('o-vy').textContent = Math.round(st.vy);
-    $('o-wz').textContent = Math.round(st.wz);
+    $('o-level').textContent = cfg.level;
     $('o-yaw').textContent = wrap180(st.yawT).toFixed(1);
     $('o-pitch').textContent = st.pitchT.toFixed(1);
     $('o-flags').textContent = st.flags.toString(16).padStart(2, '0').toUpperCase();
-    renderKeys();
+    if (cfg.scheme === 'pad') drawPadViz(); else renderKeys();
     $('m-l').classList.toggle('down', input.mouse.l && input.locked);
     $('m-r').classList.toggle('down', input.mouse.r && input.locked);
     $('m-wheel').className = 'wheel' + (now - mouseViz.wheelT < 150 ? (mouseViz.wheel < 0 ? ' up' : ' dn') : '');
     $('m-dot').style.transform = `translate(${clamp(mouseViz.dx, -40, 40)}px, ${clamp(mouseViz.dy, -26, 26)}px)`;
-    stick.draw(C.accent);
+    if (cfg.scheme !== 'pad') stick.draw(C.accent); // 手柄方案下虚拟摇杆卡片隐藏
 
-    const online = st.car && now - st.carT < 500;
+    const online = carOnline(now);
     const car = st.car;
-    drawGauge($('g-vx'), 'Vx', online ? car.vx / 1000 : 0, st.vx / 1000, cfg.maxV / 1000, 'm/s', 2);
-    drawGauge($('g-vy'), 'Vy', online ? car.vy / 1000 : 0, st.vy / 1000, cfg.maxV / 1000, 'm/s', 2);
-    drawGauge($('g-wz'), 'ωz', online ? car.wz / 1000 : 0, st.wz / 1000, Math.max(cfg.maxW, cfg.spin) / 1000, 'rad/s', 2);
     drawChart();
 
     if (now - lastPanel < 100) return;
     lastPanel = now;
-    $('o-src').textContent = '输入源: ' + st.src + (input.pad ? '  ·  🎮 ' + input.pad.id.slice(0, 22) : '');
+    const padId = cfg.scheme === 'pad' ? (padCtl.state && padCtl.state.id) : (input.pad && input.pad.id);
+    $('o-src').textContent = '输入源: ' + st.src + (padId ? '  ·  🎮 ' + padId.slice(0, 22) : '');
+    if (cfg.scheme === 'pad') {
+      $('pad-hint').classList.toggle('ok', !!padCtl.state);
+      $('pad-status').textContent = padCtl.state ? padCtl.state.id : padCtl.badId ? '不是 XInput 标准映射: ' + padCtl.badId : '未检测到手柄';
+      $('pad-status').className = padCtl.state ? 'ok' : padCtl.badId ? 'bad' : '';
+      // 原始读数: 松手时摇杆、扳机应该回到 0 附近, 排查漂移用
+      const p = padCtl.state, f = (v) => (v >= 0 ? ' ' : '') + (+v || 0).toFixed(2);
+      $('pad-raw').textContent = p ? `原始 LS ${f(p.rawAxes[0])} ${f(p.rawAxes[1])} · RS ${f(p.rawAxes[2])} ${f(p.rawAxes[3])} · LT ${f(p.lt)} · RT ${f(p.rt)} · wz ${st.wz}` : '';
+    }
     $('v-seq').textContent = 'seq ' + enc.seq;
 
     // 链路
@@ -780,44 +901,44 @@
     $('v-rtt').textContent = st.rtt != null && transport ? st.rtt.toFixed(0) : '--';
     $('v-txhz').textContent = hz(st.txWin, now);
     $('v-rxhz').textContent = hz(st.rxWin, now);
-    if (online) {
-      const v = car.battery_mv / 1000;
-      const pct = clamp((v - 21) / (25.2 - 21), 0, 1);
-      $('v-batt').textContent = v.toFixed(1);
-      $('batt-fill').style.width = pct * 100 + '%';
-      $('batt-fill').style.background = pct > 0.4 ? C.ok : pct > 0.2 ? C.warn : C.bad;
-    } else { $('v-batt').textContent = '--'; $('batt-fill').style.width = '0'; }
 
+    // C 板回的: 模式、使能 / 急停位、底盘航向、云台 yaw (对地) 和 pitch (编码器角)、err_code bit0;
+    // 电池、速度、温度、CPU 它没有, 都填 0, 这里不显示
     const tag = $('car-online');
     tag.className = 'tag' + (online ? ' on' : transport ? ' warn' : '');
     tag.textContent = online ? '在线' : transport ? '等待数据' : '离线';
     $('s-mode').textContent = online ? modeById(car.mode).name : '--';
     $('s-head').textContent = online ? (car.heading / 100).toFixed(1) + '°' : '--';
-    $('s-gimbal').textContent = online ? `${(car.gimbal_yaw / 100).toFixed(0)}° / ${(car.gimbal_pitch / 100).toFixed(0)}°` : '--';
-    $('s-temp').textContent = online ? car.temp + ' ℃' : '--';
-    $('s-cpu').textContent = online ? car.cpu_load + ' %' : '--';
-    $('s-odo').textContent = st.odo.toFixed(2) + ' m';
+    $('s-gimbal').textContent = online ? `${(car.gimbal_yaw / 100).toFixed(1)}° / ${(car.gimbal_pitch / 100).toFixed(1)}°` : '--';
+    $('s-rel').textContent = online ? wrap180((car.gimbal_yaw - car.heading) / 100).toFixed(1) + '°' : '--';
 
     const chips = [];
     if (online) {
-      const e = car.err_code;
-      chips.push(e & 1 ? ['bad', '电机离线'] : ['ok', '电机正常']);
-      if (e & 2) chips.push(['warn', '欠压']);
-      if (e & 4) chips.push(['bad', '过温']);
-      if (e & 8) chips.push(['bad', '失控保护']);
+      // bit0: 云台 2 台、发射 3 台里有一台不在线 (底盘电机在底盘板上, C 板不知道)
+      chips.push(car.err_code & 1 ? ['bad', '电机离线 (云台/发射)'] : ['ok', '云台/发射电机在线']);
       if (car.flags & L.FLAG.ESTOP) chips.push(['bad', '急停锁存']);
       chips.push(car.flags & L.FLAG.ENABLE ? ['ok', '已使能'] : ['warn', '未使能']);
-      if (car.flags & L.FLAG.FRICTION) chips.push(['ok', '摩擦轮']);
     } else chips.push(['', '无数据']);
     $('err-chips').innerHTML = chips.map(([c, t]) => `<span class="chip ${c}">${t}</span>`).join('');
 
+    // 选了模式, 车回的模式对不上超过 0.3 s (车上任何一条不满足就整车无力, 回的是无力)
+    const want = st.mode !== L.MODE.RELAX && !st.estop;
+    if (want && online && car.mode !== st.mode) { if (!st.mismatchT) st.mismatchT = now; } else st.mismatchT = 0;
+
     // 横幅
     const ban = $('banner');
-    let txt = '', cls = '';
+    let txt = '', sub = '', cls = '';
     if (st.estop) txt = '紧急停止';
-    else if (online && car.err_code & 8) { txt = '失控保护'; }
-    else if (transport && !online) { txt = '车辆离线'; cls = 'warn'; }
-    ban.textContent = txt;
+    else if (transport && !online) {
+      // LINK_STATUS 是桥端 ESP32 发的: peer_online 说的是车端 ESP32, 和 C 板在不在无关
+      txt = '车辆离线'; cls = 'warn';
+      if (linkOk) sub = st.link.peer_online ? '车端 ESP32 在线, C 板没回状态 (没上电 / 串口没接 / 固件不对)' : '桥端收不到车端 ESP32 的包';
+    } else if (st.mismatchT && now - st.mismatchT > 300) {
+      txt = `车没进「${modeById(st.mode).name}」`; cls = 'warn';
+      if (car.flags & L.FLAG.ESTOP) sub = '车上急停锁着';
+      else sub = 'IMU 还在升温 / 标定, 或云台电机掉过线被锁住 (按 V 再选模式)' + (car.err_code & 1 ? ' · 有电机离线' : '');
+    }
+    ban.innerHTML = txt + (sub ? `<small>${sub}</small>` : '');
     ban.className = 'banner' + (txt ? ' show ' + cls : '');
 
     $('c-tx').textContent = st.txCount;
@@ -847,17 +968,12 @@
   }
 
   /* ===================== 主循环 ===================== */
-  let lastFrame = performance.now(), fps = 60, lastHist = 0;
+  let lastFrame = performance.now(), fps = 60;
   function frame(now) {
     const dt = clamp((now - lastFrame) / 1000, 0, 0.1);
     lastFrame = now;
     fps = fps * 0.95 + (dt > 0 ? 1 / dt : 60) * 0.05;
-    if (now - lastHist > 50) {
-      lastHist = now;
-      const online = st.car && now - st.carT < 500;
-      st.hist.push({ t: now, vxc: st.vx, vx: online ? st.car.vx : 0, wz: online ? st.car.wz : 0 });
-      while (st.hist.length && now - st.hist[0].t > 10200) st.hist.shift();
-    }
+    while (st.hist.length && now - st.hist[0].t > 10200) st.hist.shift();
     drawField(dt);
     renderPanels(now);
     requestAnimationFrame(frame);
@@ -867,24 +983,25 @@
   function init() {
     buildModes();
     buildKeys();
+    buildPadMap();
     $('level-bar').innerHTML = '<i></i>'.repeat(10);
     setLevel(cfg.level);
     bindParams();
     bindToggles();
     setTeam(cfg.team);
+    setScheme(cfg.scheme);
+    $('sel-scheme').onchange = (e) => setScheme(e.target.value);
     $('sel-transport').value = cfg.transport;
     $('sel-baud').value = String(cfg.baud);
     $('sel-transport').onchange = (e) => { cfg.transport = e.target.value; saveCfg(); };
     $('sel-baud').onchange = (e) => { cfg.baud = parseInt(e.target.value, 10); saveCfg(); };
     $('btn-connect').onclick = connect;
-    $('btn-estop').onclick = () => setEstop(!st.estop, 0);
+    $('btn-estop').onclick = () => setEstop(!st.estop);
     $('btn-team').onclick = () => setTeam(cfg.team === 'blue' ? 'red' : 'blue');
     $('btn-full').onclick = () => input.fullscreen().catch((e) => toast('全屏失败: ' + e.message));
     $('btn-help').onclick = toggleHelp;
     $('btn-help-close').onclick = toggleHelp;
     $('help').onclick = (e) => { if (e.target.id === 'help') toggleHelp(); };
-    $('btn-follow').onclick = () => { cfg.follow = !cfg.follow; saveCfg(); $('btn-follow').textContent = '视角: ' + (cfg.follow ? '跟随' : '固定'); };
-    $('btn-follow').textContent = '视角: ' + (cfg.follow ? '跟随' : '固定');
     $('btn-reset').onclick = recenter;
     $('btn-pause').onclick = () => { logPaused = !logPaused; $('btn-pause').textContent = logPaused ? '继续' : '暂停'; };
     $('btn-clear').onclick = () => { frameLog.length = 0; eventLog.length = 0; renderFrames(); renderEvents(); };
@@ -902,12 +1019,12 @@
     }
     window.addEventListener('gamepadconnected', (e) => logEvent('手柄已连接: ' + e.gamepad.id, 'ev-ok'));
     window.addEventListener('gamepaddisconnected', () => logEvent('手柄已断开', 'ev-warn'));
-    logEvent('RM-Link 上位机启动, 按 ` 查看键位');
+    logEvent('RM-Link 上位机启动, 按 ` 查看键位' + (cfg.scheme === 'pad' ? ' (手柄方案: 墨将 彩虹2 PRO)' : ''));
     restartControl();
     requestAnimationFrame(frame);
   }
 
   // 调试/自动化测试入口
-  window.RMApp = { st, cfg, input, parser, get transport() { return transport; }, connect, setMode, setEstop, toggleFriction, frameLog };
+  window.RMApp = { st, cfg, input, parser, padCtl, setScheme, get transport() { return transport; }, connect, setMode, setEstop, toggleFriction, frameLog };
   init();
 })();
