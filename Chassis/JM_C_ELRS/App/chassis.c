@@ -28,13 +28,13 @@ enum
 /*
  * 各轮驱动方向角（rad）：从车头（+x）向车左（+y）逆时针度量。
  * 全向轮装在四角、轮轴指向底盘中心，逻辑正转推动车体俯视逆时针旋转（与 wz 同向）。
- * 前左(ID 2): 135°、前右(ID 1): 45°、后右(ID 4): 315°、后左(ID 3): 225°。
+ * 前左(ID 4): 135°、前右(ID 1): 45°、后右(ID 2): 315°、后左(ID 3): 225°。
  */
 static const float chassis_wheel_theta[CHASSIS_MOTOR_NUM] =
 {
-    2.356194f,  /* 135° 前左 (ID 2) */
+    2.356194f,  /* 135° 前左 (ID 4) */
     0.785398f,  /* 45°  前右 (ID 1) */
-    5.497787f,  /* 315° 后右 (ID 4) */
+    5.497787f,  /* 315° 后右 (ID 2) */
     3.926991f   /* 225° 后左 (ID 3) */
 };
 
@@ -75,7 +75,7 @@ static HAL_StatusTypeDef Chassis_WheelInit(ChassisWheel_t *wheel,
     return JM_Register(manager, &wheel->motor, node_id);
 }
 
-/* 初始化全部 4 个底盘轮子（节点号从右上角逆时针依次为 1、2、3、4） */
+/* 初始化全部 4 个底盘轮子（节点号从左上角顺时针依次为 4、1、2、3） */
 HAL_StatusTypeDef Chassis_Init(JM_Manager_t *manager)
 {
     if ((Chassis_WheelInit(&chassis_wheels[CHASSIS_FL], manager, CHASSIS_FL_NODE_ID, CHASSIS_FL_DIRECTION) != HAL_OK) ||

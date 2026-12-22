@@ -465,7 +465,7 @@ void Sim_PhysicsStep(float dt_s)
 /*
  * 全向轮正运动学：
  * 由 4 个电机的物理角速度（按方向系数转回逻辑速度）推算车体实际速度 (vx, vy, wz)。
- * 节点号映射：1=FR(45°), 2=FL(135°), 3=BL(225°), 4=BR(315°)。
+ * 节点号映射：4=FL(135°), 1=FR(45°), 2=BR(315°), 3=BL(225°)。
  */
 void Sim_ComputeBodyVelocity(float *vx_mps, float *vy_mps, float *wz_dps)
 {

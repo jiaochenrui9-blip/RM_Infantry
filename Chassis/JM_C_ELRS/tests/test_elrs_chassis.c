@@ -326,15 +326,15 @@ static void Test_ForwardAndRamp(void)
     EXPECT_NEAR(vy, 0.0f, 0.05f, "Steady forward vy should stay near 0");
     EXPECT_NEAR(wz, 0.0f, 2.0f, "Steady forward wz should stay near 0");
 
-    /* 核对 4 个节点号（右上1、左上2、左下3、右下4）的逻辑轮速与物理方向负反馈 */
+    /* 核对 4 个节点号（左上4、右上1、右下2、左下3）的逻辑轮速与物理方向负反馈 */
     EXPECT_NEAR(Sim_GetLogicalWheelRadS(1U), +expected_rad_s, 0.4f, "ID1(FR) logical speed on forward");
-    EXPECT_NEAR(Sim_GetLogicalWheelRadS(2U), -expected_rad_s, 0.4f, "ID2(FL) logical speed on forward");
+    EXPECT_NEAR(Sim_GetLogicalWheelRadS(2U), +expected_rad_s, 0.4f, "ID2(BR) logical speed on forward");
     EXPECT_NEAR(Sim_GetLogicalWheelRadS(3U), -expected_rad_s, 0.4f, "ID3(BL) logical speed on forward");
-    EXPECT_NEAR(Sim_GetLogicalWheelRadS(4U), +expected_rad_s, 0.4f, "ID4(BR) logical speed on forward");
+    EXPECT_NEAR(Sim_GetLogicalWheelRadS(4U), -expected_rad_s, 0.4f, "ID4(FL) logical speed on forward");
 
     /* direction = -1 时，物理速度必须与逻辑速度反号 */
-    EXPECT_TRUE(Sim_GetMotor(1U)->velocity_rad_s < 0.0f, "ID1 physical speed sign with dir=-1");
-    EXPECT_TRUE(Sim_GetMotor(2U)->velocity_rad_s > 0.0f, "ID2 physical speed sign with dir=-1");
+    EXPECT_TRUE(Sim_GetMotor(1U)->velocity_rad_s < 0.0f, "ID1(FR) physical speed sign with dir=-1");
+    EXPECT_TRUE(Sim_GetMotor(4U)->velocity_rad_s > 0.0f, "ID4(FL) physical speed sign with dir=-1");
 }
 
 /* 场景 5：横移全链路仿真（CH4 右推满 -> 向右移动 vy = -1.0 m/s） */
@@ -363,9 +363,9 @@ static void Test_StrafeRight(void)
 
     /* 右移（vy < 0）：FR(45°)/FL(135°) 逻辑速度为负，BL(225°)/BR(315°) 为正 */
     EXPECT_NEAR(Sim_GetLogicalWheelRadS(1U), -expected_rad_s, 0.4f, "ID1(FR) logical speed on strafe right");
-    EXPECT_NEAR(Sim_GetLogicalWheelRadS(2U), -expected_rad_s, 0.4f, "ID2(FL) logical speed on strafe right");
+    EXPECT_NEAR(Sim_GetLogicalWheelRadS(2U), +expected_rad_s, 0.4f, "ID2(BR) logical speed on strafe right");
     EXPECT_NEAR(Sim_GetLogicalWheelRadS(3U), +expected_rad_s, 0.4f, "ID3(BL) logical speed on strafe right");
-    EXPECT_NEAR(Sim_GetLogicalWheelRadS(4U), +expected_rad_s, 0.4f, "ID4(BR) logical speed on strafe right");
+    EXPECT_NEAR(Sim_GetLogicalWheelRadS(4U), -expected_rad_s, 0.4f, "ID4(FL) logical speed on strafe right");
 }
 
 /* 场景 6：原地旋转（CH2 右推顺时针 / 左推逆时针） */
