@@ -200,7 +200,8 @@ uint8_t BMI088_Init(SPI_HandleTypeDef *hspi)
     return BMI088_OK;
 }
 
-/* 开始一段 DMA 读：进 state、写地址、拉低片选、启动。启动失败就拉高片选、回 IDLE，等下一次 StartSample */
+/* 开始一段 DMA 读：进 state、写地址、拉低片选、启动。启动失败就拉高片选、回 IDLE；
+   HAL 的 SPI 句柄这时可能已经卡在忙，之后都起不来（见 BMI088_SPI_TxRxCpltCallback 的说明） */
 static HAL_StatusTypeDef BMI088_StartRead(BMI088_State_t state, uint8_t chip, uint8_t reg,
                                           volatile uint8_t *rx, uint16_t len)
 {
@@ -276,7 +277,11 @@ uint8_t BMI088_GetSample(BMI088_Data_t *out)
     return 1u;
 }
 
-/* 一段读完接着读下一段：加速度计 → 陀螺仪 →（隔 BMI088_TEMP_EVERY 个样本一次）温度 → READY */
+/* 一段读完接着读下一段：加速度计 → 陀螺仪 →（隔 BMI088_TEMP_EVERY 个样本一次）温度 → READY。
+   这里在 RX DMA 的完成中断里，起下一段时上一段 TX DMA 的完成中断必须已经处理完（TX 句柄回到 READY），否则
+   HAL_SPI_TransmitReceive_DMA 起完 RX 再起 TX 时返回 HAL_BUSY，F4 HAL 1.8.5 不撤销已经起来的 RX、SPI 句柄留在
+   BUSY_TX_RX，复位前不再有样本。TX 完成比 RX 早约两个字节的时间，平时先处理；两路 DMA 中断同级时，更高优先级的
+   中断（CAN 接收）把两个都拖住，出来后 NVIC 先处理中断号小的 RX。所以 .ioc 里 SPI1_TX 的 DMA 中断要比 SPI1_RX 的高（见 README） */
 void BMI088_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     if (hspi != BMI088_SPI)

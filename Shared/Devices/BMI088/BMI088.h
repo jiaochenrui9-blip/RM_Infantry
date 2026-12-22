@@ -61,7 +61,8 @@ typedef struct
 /* 阻塞初始化（约 85 ms）：两颗都软复位、配置、回读校验，最后打开陀螺仪的新数据中断（INT3）。返回 BMI088_Status_t */
 uint8_t BMI088_Init(SPI_HandleTypeDef *hspi);
 /* 启动 DMA 读一个样本：加速度计 → 陀螺仪接着读（隔 BMI088_TEMP_EVERY 个样本再接一段温度），读完置 ready。
-   不在空闲（没初始化、正在读、上一个样本还没取走）时返回 HAL_BUSY；DMA 启动失败返回 HAL 的错误码，驱动回到空闲。
+   不在空闲（没初始化、正在读、上一个样本还没取走）时返回 HAL_BUSY；DMA 启动失败返回 HAL 的错误码、驱动回到空闲，
+   但 HAL 的 SPI 句柄可能卡在忙，之后都起不来（中断优先级的要求见 BMI088.c 的 BMI088_SPI_TxRxCpltCallback）。
    可以在陀螺仪 DRDY 中断里调，也可以在主循环里每周期调一次 */
 HAL_StatusTypeDef BMI088_StartSample(void);
 /* 有没有读完、还没取走的样本 */

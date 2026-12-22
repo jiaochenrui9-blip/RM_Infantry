@@ -11,7 +11,8 @@
 - 实车接续见 Gimbal_test_RS05 笔记「第一次小陀螺」和 Chassis_test 笔记「标定记录」。第 6 圈 yaw 卡住的机械原因待查。底盘 25.9°/s 来自云台日志推算，36°/s 是配置值，轮速跟踪与几何尺寸待测。
 
 - 2026-11-26：新增独立无线调参上位机工程 `Tuner_Computer/`（与控制上位机 `Upper_Computer/` 分开放，ESP-NOW 信道 6 独立隔离，避免与控制链路信道 1 串扰）。覆盖 RS05 云台 Yaw/Pitch、F405 四轮 M3508 底盘、CAN2 发射机构（2×M3508 + M2006）及 BMI088 恒温共 59 项参数，配套两块经典 ESP32 (ESP-NOW) 遥传固件（发射端桥接 + 车载端高速透传/本地演示）及单文件可执行程序 `Tuner_Computer/dist/RM-Tuner.exe`。协议单元测试与 C/Python 字节级交叉校验通过，详情见 `Tuner_Computer/notes.md`。
-- RS05 云台已接入 USB CDC 的 JustFloat Z 轴角速度输出。上板排查发现 USB 连接后曾出现 BMI088 SPI DMA 采样停更；在 .ioc 中将 USB OTG FS 中断优先级从 0 调到 6（SPI/DMA 为 5）并重新生成，用户反馈波形恢复。排查顺序和 OpenOCD 工作区的教训见 [RS05 云台笔记](Gimbal/Gimbal_test_RS05/notes.md#复盘接入-usb-后-bmi088-采样卡住)。
+- RS05 云台已接入 USB CDC 的 JustFloat Z 轴角速度输出。上板排查发现 USB 连接后曾出现 BMI088 SPI DMA 采样停更；在 .ioc 中将 USB OTG FS 中断优先级从 0 调到 6（SPI/DMA 为 5）并重新生成，用户反馈波形恢复。
+- 2026-12-20：Gimbal_F405_JM 接上两台 JM 后同一个现场又出现了（上电约 158 ms 采样就停，SPI 句柄 BUSY_TX_RX、ErrorCode 0x10、RX DMA NDTR 7），推断这次是 CAN 接收中断（优先级 0）把 TX DMA 的完成中断拖到了 RX 后面。用 BMI088 DMA 驱动的 6 个工程（三个云台测试、Gimbal_F405_JM、Chassis_3508、Chassis_JM）配置都一样，都有这个问题。改法：`.ioc` 里 SPI1_TX 的 DMA 中断（DMA2_Stream3）比 SPI1_RX（Stream0）高一级，Gimbal_F405_JM 已改成 4 / 5，上板接着两台 JM 跑到上电 72 s 采样没停、标定完 valid 1，另外 5 个还是 5 / 5（2026-12-21 后续：`Gimbal_test_JM`、`Chassis_3508`、`Chassis_JM`、`Gimbal_test`、`Gimbal_test_RS05` 的 `.ioc` 也已将 `DMA2_Stream3` 改为 4 并由 CubeMX 重生成 `dma.c`，6 个工程全部为 TX 4 / RX 5，ARM Debug 编译 0 警告，其中后 4 个待重新烧录上板复测）；BMI088 驱动的注释和 README 写了这条要求。现场和分析见 `Gimbal/Gimbal_F405_JM/notes.md`「上板记录」12-20。排查顺序和 OpenOCD 工作区的教训见 [RS05 云台笔记](Gimbal/Gimbal_test_RS05/notes.md#复盘接入-usb-后-bmi088-采样卡住)。
 
 ## 1. 项目组织
 
