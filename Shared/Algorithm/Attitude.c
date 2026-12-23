@@ -1,354 +1,134 @@
 #include "Attitude.h"
 
 #include <math.h>
-#include <string.h>
+#include <stddef.h>
+
+/*
+ * 只用陀螺仪和加速度计的 Mahony 姿态解算。状态是四元数 q，每个样本做两件事：
+ *   1. 安静时用加速度计纠正倾角：静止时加速度计指向“上”，拿它和 q 推出的“上”做叉乘，
+ *      得到把后者转向前者的轴和角度，乘 KP 加进角速度。倾角误差按 1/KP 秒的时间常数收敛；
+ *   2. 把角速度积分进 q，再算欧拉角。
+ * 叉乘出来的修正轴总是水平的，所以加速度计纠不了 yaw，yaw 只靠陀螺仪积分。
+ * 不设积分项：零偏开机时标定扣掉，yaw 的零偏加速度计又看不到。
+ */
 
 #define ATTITUDE_RAD_PER_DEG       0.01745329251994329577f
 #define ATTITUDE_DEG_PER_RAD       57.295779513082320876f
-#define ATTITUDE_KP                2.0f
-#define ATTITUDE_KI                0.02f
-#define ATTITUDE_VECTOR_MIN_NORM   0.000001f
-#define ATTITUDE_ACC_MIN_G         0.8f
-#define ATTITUDE_ACC_MAX_G         1.2f
-#define ATTITUDE_INTEGRAL_LIMIT    0.5f
-#define ATTITUDE_MAG_MIN_UT        30.0f
-#define ATTITUDE_MAG_MAX_UT        70.0f
-#define ATTITUDE_MAG_MIN_NORM_SQ   (ATTITUDE_MAG_MIN_UT * ATTITUDE_MAG_MIN_UT)
-#define ATTITUDE_MAG_MAX_NORM_SQ   (ATTITUDE_MAG_MAX_UT * ATTITUDE_MAG_MAX_UT)
 
-static Attitude_Data_t ATTITUDE_DATA;
+#define ATTITUDE_KP                0.5f     /* 1/s */
+/* 角速度的模、加速度的模离 1 g 的差，有一个超过门限就算在振 */
+#define ATTITUDE_QUIET_GYRO_DPS    10.0f
+#define ATTITUDE_QUIET_ACC_G       0.1f
+#define ATTITUDE_QUIET_TIME_S      0.2f     /* 连续安静这么久才用加速度计 */
+/* 初始化要求加速度的模在这个范围里 */
+#define ATTITUDE_INIT_ACC_MIN_G    0.8f
+#define ATTITUDE_INIT_ACC_MAX_G    1.2f
 
-static float Attitude_InvSqrt(float value)
+static Attitude_Data_t ATTITUDE_DATA = {.q = {1.0f}};
+
+static float Attitude_Norm3(const float v[3])
 {
-    return 1.0f / sqrtf(value);
-}
-
-static float Attitude_Clamp(float value, float min, float max)
-{
-    if (value < min)
-    {
-        return min;
-    }
-    if (value > max)
-    {
-        return max;
-    }
-    return value;
+    return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
 static void Attitude_UpdateEuler(void)
 {
-    const float q0 = ATTITUDE_DATA.q0;
-    const float q1 = ATTITUDE_DATA.q1;
-    const float q2 = ATTITUDE_DATA.q2;
-    const float q3 = ATTITUDE_DATA.q3;
-    const float pitch_sin = Attitude_Clamp(2.0f * (q0 * q2 - q3 * q1), -1.0f, 1.0f);
+    const float *q = ATTITUDE_DATA.q;
+    const float sin_pitch = 2.0f * (q[0] * q[2] - q[1] * q[3]);
 
-    ATTITUDE_DATA.roll_deg = atan2f(2.0f * (q0 * q1 + q2 * q3),
-                                    1.0f - 2.0f * (q1 * q1 + q2 * q2)) * ATTITUDE_DEG_PER_RAD;
-    ATTITUDE_DATA.pitch_deg = asinf(pitch_sin) * ATTITUDE_DEG_PER_RAD;
-    ATTITUDE_DATA.yaw_deg = atan2f(2.0f * (q0 * q3 + q1 * q2),
-                                   1.0f - 2.0f * (q2 * q2 + q3 * q3)) * ATTITUDE_DEG_PER_RAD;
+    /* 舍入误差会让 sin_pitch 超出 ±1 一点，asinf 会给 NAN，先夹住 */
+    ATTITUDE_DATA.pitch_deg = asinf(fmaxf(-1.0f, fminf(1.0f, sin_pitch))) * ATTITUDE_DEG_PER_RAD;
+    ATTITUDE_DATA.yaw_deg = atan2f(2.0f * (q[0] * q[3] + q[1] * q[2]),
+                                   1.0f - 2.0f * (q[2] * q[2] + q[3] * q[3])) * ATTITUDE_DEG_PER_RAD;
 }
 
-void Attitude_Init(void)
+/* 四元数运动学 q' = 1/2 q ⊗ (0, w)：一步欧拉积分，再归一化。w 是机体系角速度，rad/s */
+static void Attitude_Integrate(const float w[3], float dt_s)
 {
-    memset(&ATTITUDE_DATA, 0, sizeof(ATTITUDE_DATA));
-    ATTITUDE_DATA.q0 = 1.0f;
-}
+    float *q = ATTITUDE_DATA.q;
+    const float p[4] = {q[0], q[1], q[2], q[3]};    /* 右边全用积分前的值 */
+    const float half_dt = 0.5f * dt_s;
+    float norm;
+    uint8_t i;
 
-uint8_t Attitude_InitializeQuaternion(const Attitude_StartupAverage_t *average)
-{
-    float ax;
-    float ay;
-    float az;
-    float mx;
-    float my;
-    float mz;
-    float acc_norm;
-    float mag_norm_sq;
-    float roll;
-    float pitch;
-    float yaw;
-    float sin_roll;
-    float cos_roll;
-    float sin_pitch;
-    float cos_pitch;
-    float mag_x_horizontal;
-    float mag_y_horizontal;
-    float half_roll;
-    float half_pitch;
-    float half_yaw;
-    float cos_half_roll;
-    float sin_half_roll;
-    float cos_half_pitch;
-    float sin_half_pitch;
-    float cos_half_yaw;
-    float sin_half_yaw;
+    q[0] += (-p[1] * w[0] - p[2] * w[1] - p[3] * w[2]) * half_dt;
+    q[1] += (p[0] * w[0] + p[2] * w[2] - p[3] * w[1]) * half_dt;
+    q[2] += (p[0] * w[1] - p[1] * w[2] + p[3] * w[0]) * half_dt;
+    q[3] += (p[0] * w[2] + p[1] * w[1] - p[2] * w[0]) * half_dt;
 
-    if (average == NULL)
+    norm = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (i = 0U; i < 4U; i++)
     {
-        return 0u;
+        q[i] /= norm;
     }
-
-    ax = average->acc_g[0];
-    ay = average->acc_g[1];
-    az = average->acc_g[2];
-    acc_norm = sqrtf(ax * ax + ay * ay + az * az);
-    if (acc_norm <= ATTITUDE_ACC_MIN_G || acc_norm >= ATTITUDE_ACC_MAX_G)
-    {
-        return 0u;
-    }
-
-    mx = average->mag_uT[0];
-    my = average->mag_uT[1];
-    mz = average->mag_uT[2];
-    mag_norm_sq = mx * mx + my * my + mz * mz;
-    if (mag_norm_sq <= ATTITUDE_MAG_MIN_NORM_SQ ||
-        mag_norm_sq >= ATTITUDE_MAG_MAX_NORM_SQ)
-    {
-        return 0u;
-    }
-
-    ax /= acc_norm;
-    ay /= acc_norm;
-    az /= acc_norm;
-
-    roll = atan2f(ay, az);
-    pitch = atan2f(-ax, sqrtf(ay * ay + az * az));
-    sin_roll = sinf(roll);
-    cos_roll = cosf(roll);
-    sin_pitch = sinf(pitch);
-    cos_pitch = cosf(pitch);
-
-    mag_x_horizontal = mx * cos_pitch + my * sin_roll * sin_pitch + mz * cos_roll * sin_pitch;
-    mag_y_horizontal = my * cos_roll - mz * sin_roll;
-    yaw = atan2f(-mag_y_horizontal, mag_x_horizontal);
-
-    half_roll = 0.5f * roll;
-    half_pitch = 0.5f * pitch;
-    half_yaw = 0.5f * yaw;
-    cos_half_roll = cosf(half_roll);
-    sin_half_roll = sinf(half_roll);
-    cos_half_pitch = cosf(half_pitch);
-    sin_half_pitch = sinf(half_pitch);
-    cos_half_yaw = cosf(half_yaw);
-    sin_half_yaw = sinf(half_yaw);
-
-    Attitude_Init();
-    ATTITUDE_DATA.q0 = cos_half_roll * cos_half_pitch * cos_half_yaw +
-                       sin_half_roll * sin_half_pitch * sin_half_yaw;
-    ATTITUDE_DATA.q1 = sin_half_roll * cos_half_pitch * cos_half_yaw -
-                       cos_half_roll * sin_half_pitch * sin_half_yaw;
-    ATTITUDE_DATA.q2 = cos_half_roll * sin_half_pitch * cos_half_yaw +
-                       sin_half_roll * cos_half_pitch * sin_half_yaw;
-    ATTITUDE_DATA.q3 = cos_half_roll * cos_half_pitch * sin_half_yaw -
-                       sin_half_roll * sin_half_pitch * cos_half_yaw;
-    Attitude_UpdateEuler();
-
-    return 1u;
 }
 
 uint8_t Attitude_InitFromAcc(const float acc_g[3])
 {
-    float acc_norm;
-    float roll;
-    float pitch;
-    float cos_half_roll;
-    float sin_half_roll;
-    float cos_half_pitch;
-    float sin_half_pitch;
+    const float norm = Attitude_Norm3(acc_g);
+    float *q = ATTITUDE_DATA.q;
+    float half_roll;
+    float half_pitch;
 
-    if (acc_g == NULL)
+    if ((norm <= ATTITUDE_INIT_ACC_MIN_G) || (norm >= ATTITUDE_INIT_ACC_MAX_G))
     {
-        return 0u;
+        return 0U;
     }
 
-    acc_norm = sqrtf(acc_g[0] * acc_g[0] + acc_g[1] * acc_g[1] + acc_g[2] * acc_g[2]);
-    if (acc_norm <= ATTITUDE_ACC_MIN_G || acc_norm >= ATTITUDE_ACC_MAX_G)
-    {
-        return 0u;
-    }
+    half_roll = 0.5f * atan2f(acc_g[1], acc_g[2]);
+    half_pitch = 0.5f * atan2f(-acc_g[0], sqrtf(acc_g[1] * acc_g[1] + acc_g[2] * acc_g[2]));
 
-    /* 和 Attitude_InitializeQuaternion 前半段一样，只是 yaw = 0，四元数公式里 yaw 那一项就消掉了 */
-    roll = atan2f(acc_g[1], acc_g[2]);
-    pitch = atan2f(-acc_g[0], sqrtf(acc_g[1] * acc_g[1] + acc_g[2] * acc_g[2]));
-    cos_half_roll = cosf(0.5f * roll);
-    sin_half_roll = sinf(0.5f * roll);
-    cos_half_pitch = cosf(0.5f * pitch);
-    sin_half_pitch = sinf(0.5f * pitch);
-
-    Attitude_Init();
-    ATTITUDE_DATA.q0 = cos_half_roll * cos_half_pitch;
-    ATTITUDE_DATA.q1 = sin_half_roll * cos_half_pitch;
-    ATTITUDE_DATA.q2 = cos_half_roll * sin_half_pitch;
-    ATTITUDE_DATA.q3 = -sin_half_roll * sin_half_pitch;
+    /* ZYX 欧拉角转四元数，yaw = 0 */
+    q[0] = cosf(half_roll) * cosf(half_pitch);
+    q[1] = sinf(half_roll) * cosf(half_pitch);
+    q[2] = cosf(half_roll) * sinf(half_pitch);
+    q[3] = -sinf(half_roll) * sinf(half_pitch);
+    ATTITUDE_DATA.quiet_s = 0.0f;
     Attitude_UpdateEuler();
-
-    return 1u;
+    return 1U;
 }
 
-void Attitude_Update(const BMI088_Data_t *imu, const IST8310_Data_t *mag, float dt_s)
+void Attitude_Update(const BMI088_Data_t *imu, float dt_s)
 {
-    float q0;
-    float q1;
-    float q2;
-    float q3;
-    float gx;
-    float gy;
-    float gz;
-    float ax;
-    float ay;
-    float az;
-    float mx;
-    float my;
-    float mz;
-    float norm_sq;
-    float vx;
-    float vy;
-    float vz;
-    float wx;
-    float wy;
-    float wz;
-    float hx;
-    float hy;
-    float bx;
-    float bz;
-    float ex;
-    float ey;
-    float ez;
-    float half_dt;
-    float acc_norm;
+    const float acc_norm = Attitude_Norm3(imu->acc_g);
+    float w[3];
+    uint8_t i;
 
-    if (imu == NULL || dt_s <= 0.0f)
+    for (i = 0U; i < 3U; i++)
     {
-        return;
+        w[i] = imu->gyro_dps[i] * ATTITUDE_RAD_PER_DEG;
     }
 
-    q0 = ATTITUDE_DATA.q0;
-    q1 = ATTITUDE_DATA.q1;
-    q2 = ATTITUDE_DATA.q2;
-    q3 = ATTITUDE_DATA.q3;
-
-    gx = imu->gyro_dps[0] * ATTITUDE_RAD_PER_DEG;
-    gy = imu->gyro_dps[1] * ATTITUDE_RAD_PER_DEG;
-    gz = imu->gyro_dps[2] * ATTITUDE_RAD_PER_DEG;
-
-    ax = imu->acc_g[0];
-    ay = imu->acc_g[1];
-    az = imu->acc_g[2];
-    norm_sq = ax * ax + ay * ay + az * az;
-    acc_norm = sqrtf(norm_sq);
-
-    if (acc_norm > ATTITUDE_ACC_MIN_G && acc_norm < ATTITUDE_ACC_MAX_G)
+    /* 振动时加速度计量到的不只是重力（离转轴有距离时，晃动的线加速度叠在上面），只按模的大小挑样本，
+       挑出来的方向可能是偏的，会把倾角拉歪（实测小陀螺时 pitch 最多被拉偏约 24°，对照编码器），倾角歪了
+       yaw 也跟着错。所以角速度大也算在振，在振就只积陀螺仪。
+       平移加速时模仍接近 1 g、过得了门限，靠 KP 小来限制影响。 */
+    if ((Attitude_Norm3(imu->gyro_dps) > ATTITUDE_QUIET_GYRO_DPS) ||
+        (fabsf(acc_norm - 1.0f) > ATTITUDE_QUIET_ACC_G))
     {
-        const float inv_norm = 1.0f / acc_norm;
-        ax *= inv_norm;
-        ay *= inv_norm;
-        az *= inv_norm;
-
-        /* 用四元数预测重力方向 */
-        vx = 2.0f * (q1 * q3 - q0 * q2);
-        vy = 2.0f * (q0 * q1 + q2 * q3);
-        vz = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;
-
-        /* e * v，计算误差 */
-        ex = ay * vz - az * vy;
-        ey = az * vx - ax * vz;
-        ez = ax * vy - ay * vx;
-
-        if (mag != NULL)
-        {
-            mx = mag->mag_uT[0];
-            my = mag->mag_uT[1];
-            mz = mag->mag_uT[2];
-
-            norm_sq = mx * mx + my * my + mz * mz;
-            if (norm_sq > ATTITUDE_MAG_MIN_NORM_SQ &&
-                norm_sq < ATTITUDE_MAG_MAX_NORM_SQ)
-            {
-                const float inv_norm = Attitude_InvSqrt(norm_sq);
-                mx *= inv_norm;
-                my *= inv_norm;
-                mz *= inv_norm;
-
-                /* 计算水平分量和竖直分量 */
-                hx = 2.0f * mx * (0.5f - q2 * q2 - q3 * q3)
-                   + 2.0f * my * (q1 * q2 - q0 * q3)
-                   + 2.0f * mz * (q1 * q3 + q0 * q2);
-                hy = 2.0f * mx * (q1 * q2 + q0 * q3)
-                   + 2.0f * my * (0.5f - q1 * q1 - q3 * q3)
-                   + 2.0f * mz * (q2 * q3 - q0 * q1);
-                bx = sqrtf(hx * hx + hy * hy);
-                bz = 2.0f * mx * (q1 * q3 - q0 * q2)
-                   + 2.0f * my * (q2 * q3 + q0 * q1)
-                   + 2.0f * mz * (0.5f - q1 * q1 - q2 * q2);
-
-                /*计算预测的磁力计方向*/
-                wx = 2.0f * bx * (0.5f - q2 * q2 - q3 * q3)
-                   + 2.0f * bz * (q1 * q3 - q0 * q2);
-                wy = 2.0f * bx * (q1 * q2 - q0 * q3)
-                   + 2.0f * bz * (q0 * q1 + q2 * q3);
-                wz = 2.0f * bx * (q0 * q2 + q1 * q3)
-                   + 2.0f * bz * (0.5f - q1 * q1 - q2 * q2);
-
-                /* 计算误差*/
-                ex += my * wz - mz * wy;
-                ey += mz * wx - mx * wz;
-                ez += mx * wy - my * wx;
-            }
-        }
-        /*误差积分*/
-        ATTITUDE_DATA.integral_error[0] += ATTITUDE_KI * ex * dt_s;
-        ATTITUDE_DATA.integral_error[1] += ATTITUDE_KI * ey * dt_s;
-        ATTITUDE_DATA.integral_error[2] += ATTITUDE_KI * ez * dt_s;
-        ATTITUDE_DATA.integral_error[0] = Attitude_Clamp(ATTITUDE_DATA.integral_error[0],
-                                                         -ATTITUDE_INTEGRAL_LIMIT,
-                                                         ATTITUDE_INTEGRAL_LIMIT);
-        ATTITUDE_DATA.integral_error[1] = Attitude_Clamp(ATTITUDE_DATA.integral_error[1],
-                                                         -ATTITUDE_INTEGRAL_LIMIT,
-                                                         ATTITUDE_INTEGRAL_LIMIT);
-        ATTITUDE_DATA.integral_error[2] = Attitude_Clamp(ATTITUDE_DATA.integral_error[2],
-                                                         -ATTITUDE_INTEGRAL_LIMIT,
-                                                         ATTITUDE_INTEGRAL_LIMIT);
-
-        /*修正角速度*/
-        gx += ATTITUDE_KP * ex + ATTITUDE_DATA.integral_error[0];
-        gy += ATTITUDE_KP * ey + ATTITUDE_DATA.integral_error[1];
-        gz += ATTITUDE_KP * ez + ATTITUDE_DATA.integral_error[2];
+        ATTITUDE_DATA.quiet_s = 0.0f;
+    }
+    else if (ATTITUDE_DATA.quiet_s < ATTITUDE_QUIET_TIME_S)
+    {
+        ATTITUDE_DATA.quiet_s += dt_s;
     }
 
-    ATTITUDE_DATA.gyro_corrected_dps[0] = gx * ATTITUDE_DEG_PER_RAD;
-    ATTITUDE_DATA.gyro_corrected_dps[1] = gy * ATTITUDE_DEG_PER_RAD;
-    ATTITUDE_DATA.gyro_corrected_dps[2] = gz * ATTITUDE_DEG_PER_RAD;
-
-    /*更新四元数*/
-    half_dt = 0.5f * dt_s;
-    gx *= half_dt;
-    gy *= half_dt;
-    gz *= half_dt;
-
-    ATTITUDE_DATA.q0 += -q1 * gx - q2 * gy - q3 * gz;
-    ATTITUDE_DATA.q1 += q0 * gx + q2 * gz - q3 * gy;
-    ATTITUDE_DATA.q2 += q0 * gy - q1 * gz + q3 * gx;
-    ATTITUDE_DATA.q3 += q0 * gz + q1 * gy - q2 * gx;
-
-    /*归一化四元数值*/
-    norm_sq = ATTITUDE_DATA.q0 * ATTITUDE_DATA.q0 + ATTITUDE_DATA.q1 * ATTITUDE_DATA.q1
-            + ATTITUDE_DATA.q2 * ATTITUDE_DATA.q2 + ATTITUDE_DATA.q3 * ATTITUDE_DATA.q3;
-    if (norm_sq > ATTITUDE_VECTOR_MIN_NORM)
+    if (ATTITUDE_DATA.quiet_s >= ATTITUDE_QUIET_TIME_S)
     {
-        const float inv_norm = Attitude_InvSqrt(norm_sq);
-        ATTITUDE_DATA.q0 *= inv_norm;
-        ATTITUDE_DATA.q1 *= inv_norm;
-        ATTITUDE_DATA.q2 *= inv_norm;
-        ATTITUDE_DATA.q3 *= inv_norm;
-    }
-    else
-    {
-        Attitude_Init();
+        const float *q = ATTITUDE_DATA.q;
+        /* 世界系的“上”在机体系里的分量：静止时加速度计应该读到它 */
+        const float up[3] = {2.0f * (q[1] * q[3] - q[0] * q[2]),
+                             2.0f * (q[0] * q[1] + q[2] * q[3]),
+                             1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2])};
+        const float gain = ATTITUDE_KP / acc_norm;      /* 除以模：顺带把加速度归一化 */
+
+        /* w += KP × (a × up)。叉乘的方向是把 up 转向 a 的转轴，大小是两者夹角的正弦 */
+        w[0] += gain * (imu->acc_g[1] * up[2] - imu->acc_g[2] * up[1]);
+        w[1] += gain * (imu->acc_g[2] * up[0] - imu->acc_g[0] * up[2]);
+        w[2] += gain * (imu->acc_g[0] * up[1] - imu->acc_g[1] * up[0]);
     }
 
+    Attitude_Integrate(w, dt_s);
     Attitude_UpdateEuler();
 }
 

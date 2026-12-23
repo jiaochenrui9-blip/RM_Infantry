@@ -229,7 +229,7 @@ void INS_Update(uint32_t now_tick)
                中断延迟让单个 dt 抖几 us，但前一个长、后一个就短，加起来不差 */
             if (dt_us <= INS_SAMPLE_TIMEOUT_MS * 1000U)
             {
-                Attitude_Update(&sample, NULL, (float)dt_us * 1.0e-6f);
+                Attitude_Update(&sample, (float)dt_us * 1.0e-6f);
             }
             INS_UpdateFeedback(sample.gyro_dps);
         }

@@ -38,8 +38,8 @@ import jm_watch
 DEFAULT_ELF = os.path.join(tempfile.gettempdir(), "gimbal_f405_noheat_build", "Gimbal_F405_JM.elf")
 TIM3_CCR3_ADDR = 0x4000043C  # F405 加热电阻 PWM 比较寄存器（TIM3_CH3，PB0）
 
-# ATTITUDE_DATA（Attitude.h）：q0,q1,q2,q3, roll,pitch,yaw, gyro[3], err[3] = 13 float
-ATTITUDE_FORMAT = "<13f"
+# ATTITUDE_DATA（Attitude.h）：q[4], pitch, yaw, quiet_s = 7 float
+ATTITUDE_FORMAT = "<7f"
 # InsFeedback_t（ins.h）：valid(u8) + 3 字节对齐 + 4 float
 INS_FB_FORMAT = "<Bxxxffff"
 
@@ -102,6 +102,8 @@ def read_snapshot(ocd, syms, motor_sym="gimbal_pitch"):
 
     att_raw = ocd.read_bytes(*syms["ATTITUDE_DATA"])
     att = struct.unpack(ATTITUDE_FORMAT, att_raw)
+    q0, q1, q2, q3 = att[0:4]
+    roll = math.degrees(math.atan2(2.0 * (q0 * q1 + q2 * q3), 1.0 - 2.0 * (q1 * q1 + q2 * q2)))
 
     ins_raw = ocd.read_bytes(*syms["ins_feedback"])
     ins_fb = struct.unpack(INS_FB_FORMAT, ins_raw)
@@ -121,9 +123,9 @@ def read_snapshot(ocd, syms, motor_sym="gimbal_pitch"):
         "ins_yaw": ins_fb[1],
         "ins_pitch": ins_fb[2],
         "q": att[0:4],
-        "att_roll": att[4],
-        "att_pitch": att[5],
-        "att_yaw": att[6],
+        "att_roll": roll,
+        "att_pitch": att[4],
+        "att_yaw": att[5],
         "mot_id": motor[0],
         "mot_pos_rad": motor[6],
         "mot_pos_deg_cont": math.degrees(motor[6]),

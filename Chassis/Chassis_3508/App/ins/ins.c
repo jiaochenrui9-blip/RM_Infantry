@@ -187,7 +187,7 @@ void INS_Update(uint32_t now_tick)
             }
             INS_Rotate(sample.gyro_dps);
             INS_Rotate(sample.acc_g);
-            Attitude_Update(&sample, NULL, INS_DT_S);
+            Attitude_Update(&sample, INS_DT_S);
             INS_UpdateFeedback(sample.gyro_dps);
         }
     }
