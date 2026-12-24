@@ -1,6 +1,9 @@
 # RM-Link 遥控协议 v1.1
 
-上位机 ⇄ 桥端 ESP32 (USB 串口) ⇄ ESP-NOW ⇄ 车端 ESP32 ⇄ UART ⇄ C 板
+两条路，帧完全一样，C 板不分（一次只接一条，都走 USART1 / J30）：
+
+* 上位机 ⇄ 桥端 ESP32 (USB 串口) ⇄ ESP-NOW ⇄ 车端 ESP32 ⇄ UART ⇄ C 板（下图）
+* 上位机（只有桌面版）⇄ UDP (Wi-Fi，端口 9000) ⇄ 树莓派上的 `pi_bridge` ⇄ CH340 921600 ⇄ C 板。**一个 UDP 包 = 一整帧**：`pi_bridge` 只按长度把关（9~189 B、0xA5 开头、包长 = data_len + 9，不对就整包丢），见 `Wireless/Pi_Bridge/notes.md`
 
 ```
 ┌────────────┐  USB 串口 921600  ┌──────────────┐   ESP-NOW (2.4G)   ┌──────────────┐  UART 921600   ┌──────────────────┐
@@ -10,7 +13,7 @@
 ```
 
 * **同一种帧格式贯穿整条链路**：两块 ESP32 只透传、不看内容（`Wireless/ESP-NOW`），C 板 `Shared/Link/pc_link` 拆帧，`App/robot_cmd` 执行。
-* 桥端 ESP32 **自己生成** `LINK_STATUS(0x0202)` 发给 PC，报无线这一段的情况。
+* 桥端 ESP32 **自己生成** `LINK_STATUS(0x0202)` 发给 PC，报无线这一段的情况。经树莓派时没有这一帧（`pi_bridge` 不生成任何帧）。
 * 命令码和 RM-Tuner（调参上位机）合成一张表，见 `Wireless/ESP-NOW/notes.md`；`0x04xx` 是 RM-Tuner 的调参帧，这里不列。
 
 ## 1. 帧结构

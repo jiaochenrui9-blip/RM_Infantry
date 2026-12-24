@@ -1,19 +1,30 @@
 # RM-Link（Upper_Computer）笔记
 
-> 控制上位机：键鼠 / 手柄 → 0x0102 控制帧，经桥端 ESP32 ═ESP-NOW═ 车端 ESP32 → C 板 USART1（921600）。帧格式、合并后的命令码表见 `Wireless/ESP-NOW/notes.md`；C 板这头是 `Shared/Link/pc_link` + 云台工程的 `App/robot_cmd`（`Gimbal_test_RS05` 一直在编，`Gimbal_test_JM` 12-21 切回来了）。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-21 晚间 `js/app.js` 同步 `Gimbal_test_JM` 新 pitch 软限位 `PITCH_MIN = -13.9 / PITCH_MAX = 2.7`，并在使能控制时增加 `YAW_LEAD_MAX = 60°`（yaw 目标相对车实际角的最大超前限幅，防止猛甩鼠标滞后或超 180° 反转），`node --check` 通过（未重打 exe）。此前按 Gimbal_test_JM 现在的 C 板改成 v1.1（模式、参数、急停、状态栏、曲线、模拟车、测试），只在模拟车上跑过，没上车，见最后一节。
+> 控制上位机：键鼠 / 手柄 → 0x0102 控制帧，经桥端 ESP32 ═ESP-NOW═ 车端 ESP32 → C 板 USART1（921600），或者桌面版经 Wi-Fi（UDP）→ 树莓派 `pi_bridge` → CH340 → C 板。帧格式、合并后的命令码表见 `Wireless/ESP-NOW/notes.md`；C 板这头是 `Shared/Link/pc_link` + 云台工程的 `App/robot_cmd`（`Gimbal_test_RS05` 一直在编，`Gimbal_test_JM` 12-21 切回来了）。跨模块约定见 `RM_Infantry/notes.md`。
+> 最后更新：2026-12-24 加第三种传输方式「UDP → 树莓派」（Pi_Bridge 第 4 步），经树莓派连真 C 板验过，见「2026-12-24」那一节。
+> 此前：2026-12-21 晚间 `js/app.js` 同步 `Gimbal_test_JM` 新 pitch 软限位 `PITCH_MIN = -13.9 / PITCH_MAX = 2.7`，并在使能控制时增加 `YAW_LEAD_MAX = 60°`（yaw 目标相对车实际角的最大超前限幅，防止猛甩鼠标滞后或超 180° 反转），`node --check` 通过（未重打 exe）。此前按 Gimbal_test_JM 现在的 C 板改成 v1.1（模式、参数、急停、状态栏、曲线、模拟车、测试），只在模拟车上跑过，没上车，见最后一节。
 
 ## 当前状态
 
-- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口和模拟车、`input.js` 键鼠手柄、`app.js` 解算和界面）。
-- 桌面版 12-21 重新打包成 v1.1：`dist/RM-Link-1.1.0-portable.exe`（免安装）、`dist/RM-Link-1.1.0-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。只核对了包里的页面、`package.json`、`protocol.js` 是 v1.1 的，exe 没双击运行过。旧的 `RM-Link-1.0.0-portable.exe`（11-29，v1.0 协议）还在 `dist/`，别用。
+- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口、UDP 和模拟车、`input.js` 键鼠手柄、`app.js` 解算和界面）。桌面版外壳 `electron/`：`main.js`（串口选择框、UDP 收发）、`preload.js`（把 UDP 交给页面）。
+- 桌面版 12-24 重新打包（版本号还是 1.1.0）：`dist/RM-Link-1.1.0-portable.exe`（免安装）、`dist/RM-Link-1.1.0-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。带 UDP，也带上了 12-21 晚上改的 pitch 软限位和 yaw 超前限幅（那次没重打包）。核对过 `app.asar` 里代码和页面这 6 个文件和源码一致；`dist/win-unpacked/RM-Link.exe` 用临时配置目录开起来，经 UDP 对假 `pi_bridge` 连上、显示在线。两个 exe 本身没双击运行过，打包版没连过真车。旧的 `RM-Link-1.0.0-portable.exe`（11-29，v1.0 协议）还在 `dist/`，别用。
   - 打包：`npm install --no-save --no-package-lock electron@45.5.0`（electron 定在 `%LOCALAPPDATA%\electron\Cache` 里缓存的 45.5.0，不用再下 electron，18 s；不改 `package.json`、不生成 lock），再 `npm run dist:win`（约 3.5 分钟）。`node_modules/`、`dist/` 在根目录 `.gitignore` 里。
-- 传输只有「模拟车」和「串口 → ESP32 发射端」。Pi_Bridge 的「UDP → Muse Pi」是 Pi_Bridge 第 4 步，还没做（见 `Wireless/Pi_Bridge/notes.md`）。
-- 上板：11-29 v1.0 和 Gimbal_test_RS05 两个方向都通，没使能（见 `Gimbal/Gimbal_test_RS05/notes.md` 11-29 那几节）。v1.1 还没接过真串口。
+- 传输三种：「模拟车」「串口 → ESP32 发射端」「UDP → 树莓派」（只有桌面版，经 `Wireless/Pi_Bridge`）。
+- 上板：11-29 v1.0 和 Gimbal_test_RS05 两个方向都通，没使能（见 `Gimbal/Gimbal_test_RS05/notes.md` 11-29 那几节）。v1.1 的串口这条还没接过真串口；UDP 这条 12-24 经树莓派接过真 C 板、发过使能的模式，接线加固后跑了十几分钟延迟稳、基本不丢包（掉线的事见 `Wireless/Pi_Bridge/notes.md`）。
 - 测试 `node tests/protocol.test.js`（32 项）：
   - [4] 用主机 gcc 把 `tests/c_vectors.c` 和 C 板的 `Shared/Link/pc_link.c` 编在一起比对：C 打的帧和 JS 逐字节一样，C 板能从带噪声、带坏帧的流里解出 JS 打的控制帧、心跳、急停。
   - gcc 不在 PATH 里就设环境变量 `CC`，比如 CLion 自带的 `C:/Program Files/JetBrains/CLion 2026.1/bin/mingw/bin/gcc.exe`。测试会把它的目录加进子进程的 PATH，不加的话 cc1 找不到 DLL，一声不吭地失败。
   - [5] 还查 `firmware/` 下三份旧 Arduino 版头文件一致。那套已经被 `Wireless/ESP-NOW` 取代，里面还是 0x0101 / 0x0301 / 0x0302 的旧协议，不跟着改。
+
+## 2026-12-24 加 UDP → 树莓派（Pi_Bridge 第 4 步）
+
+- 页面里发不了 UDP：`electron/main.js` 用 `dgram` 开一个 connect 过的 socket（只收树莓派这一个对端），`electron/preload.js` 暴露 `window.rmUdp`（open / send / close / onData），`js/transport.js` 的 `UdpTransport` 和串口同一套接口，`app.js` 的收发没改。一次 `write` 一个包 = 一整帧。网页版里这一项禁用。
+- 界面：传输方式下拉框加一项，选它时波特率框换成主机名（默认 `ywt-desktop`）和端口（默认 9000），存进设置。连接时先解析主机名，按钮显示“解析中…”并锁住，免得点出第二个连接。
+- `pi_bridge` 没开、网络不通都没有报错（发到没人收的端口也一样，实测），只显示“车辆离线”，横幅写要查什么，恢复后不用重连。所以 UDP 传输不会自己断开。
+- 经树莓派没有 `LINK_STATUS`，选 UDP 时顶栏 RSSI、丢包两格收起来。不收的话逻辑宽 1536 时胶囊被裁 138 px；串口布局本来就裁 39 px、1280 时裁 129 px（没改）。
+- 验证：假 `pi_bridge` + 脚本走了一遍 UDP（对面没开 / 开 / 停 / 再开、断开、主机名不存在）、模拟车、串口（假串口对象）；真车经树莓派连了约 25 s，数在 `Wireless/Pi_Bridge/notes.md` 第 4 步记录。串口这条没接 ESP32 试。
+- 测开发版的办法（不动自己存的设置）：`npm start -- --remote-debugging-port=9223 --user-data-dir=<临时目录>`，脚本经 `http://127.0.0.1:9223/json/list` 连 DevTools 协议读页面。开发版和 exe 默认共用 `%APPDATA%\RM-Link` 的设置。连着时关窗口或重载页面会弹确认框，脚本会卡在那。
+- `node_modules/electron` 里没有 `dist/` 时（Electron 45 装包时不下运行时），跑一次 `node node_modules/electron/install.js`，从 `%LOCALAPPDATA%\electron\Cache` 解出来，不用联网。
 
 ## 2026-12-21 按 C 板改成 v1.1
 
@@ -58,6 +69,8 @@
 
 ### 还没做 / 要知道的
 
+- pitch 软限位只有 `app.js` 是 −13.9° ~ +2.7°；README、`index.html` 帮助页、`transport.js` 模拟车和下面第 2 条写的还是 −10.8° ~ +5.8°，要对齐。
+- UDP 这条的失控保护（断链后无力）还没专门测（Pi_Bridge 第 5 步）。
 - 网页版切到后台时，浏览器可能把定时器降频，控制帧跟着降、车会一会儿有力一会儿无力（推的，没试）；exe 的 `electron/main.js` 设了 `backgroundThrottling: false`。
 - C 板还缺、要改 `robot_cmd.c` 的（模块接口，先定接口、自己写第一版）：
   - CAR_STATUS 的 flags 按发射实际模式填 FRICTION / FIRE；

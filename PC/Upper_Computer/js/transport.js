@@ -1,5 +1,5 @@
 /*
- * 传输层: 串口 (Web Serial, 连接发射端 ESP32) / 内置模拟车
+ * 传输层: 串口 (Web Serial, 连接发射端 ESP32) / UDP (树莓派, 只有桌面版) / 内置模拟车
  * 统一接口: connect() disconnect() write(Uint8Array) onData(cb) onClose(cb) isOpen
  */
 (function () {
@@ -61,6 +61,38 @@
       try { if (this.writer) { this.writer.releaseLock(); } } catch (e) { /* ignore */ }
       try { if (this.port) await this.port.close(); } catch (e) { /* ignore */ }
       this.port = this.reader = this.writer = null;
+    }
+  }
+
+  /* ===================== UDP → 树莓派上的 pi_bridge (Wireless/Pi_Bridge) =====================
+   * 页面里发不了 UDP, 收发在 Electron 主进程, 经 electron/preload.js 的 window.rmUdp。
+   * 一个 UDP 包就是一整帧: write 一次发一个包 (pi_bridge 按长度把关, 一个包里拼两帧会整包丢掉)。
+   * UDP 没有连接: 对方没开、断网都不报错, 只是收不到数据, 所以不会自己断开。 */
+  class UdpTransport {
+    constructor(host, port) {
+      this.name = 'udp';
+      this.host = host;
+      this.port = port;
+      this.isOpen = false;
+      this._data = () => {};
+    }
+    static supported() { return 'rmUdp' in window; }
+    onData(cb) { this._data = cb; }
+    onClose() {} // 不会自己断开
+    async connect() {
+      const ip = await window.rmUdp.open(this.host, this.port);
+      window.rmUdp.onData((u8) => { if (this.isOpen) this._data(u8); });
+      this.isOpen = true;
+      return `UDP ${this.host} (${ip}):${this.port}`;
+    }
+    write(u8) {
+      if (!this.isOpen) return false;
+      window.rmUdp.send(u8);
+      return true;
+    }
+    async disconnect() {
+      this.isOpen = false;
+      await window.rmUdp.close();
     }
   }
 
@@ -226,5 +258,5 @@
     }
   }
 
-  window.Transports = { SerialTransport, SimTransport, SimCar };
+  window.Transports = { SerialTransport, UdpTransport, SimTransport, SimCar };
 })();

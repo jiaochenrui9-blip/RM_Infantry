@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const L = window.RMLink;
-  const { SerialTransport, SimTransport } = window.Transports;
+  const { SerialTransport, UdpTransport, SimTransport } = window.Transports;
   const Pad = window.RMPad;
   const $ = (id) => document.getElementById(id);
   const DEG = Math.PI / 180;
@@ -15,7 +15,8 @@
 
   /* ===================== 配置 ===================== */
   // 最大速度对应档位 100%: 底盘板轮速上限 15 rad/s, 直走约 1.6 m/s 就封顶 (超了 4 个轮子等比例缩小, 方向不变)
-  const DEFAULT_CFG = { maxV: 1600, acc: 3000, sens: 0.08, rate: 50, level: 60, team: 'blue', transport: 'sim', baud: 921600, kb: true, pad: true,
+  // host / port: UDP 传输用, 树莓派的主机名和 pi_bridge 的端口
+  const DEFAULT_CFG = { maxV: 1600, acc: 3000, sens: 0.08, rate: 50, level: 60, team: 'blue', transport: 'sim', baud: 921600, host: 'ywt-desktop', port: 9000, kb: true, pad: true,
     // 操控方案: kbm = 键鼠 (手柄只做辅助, 和原来一样), pad = 手柄方案 (墨将 彩虹2 PRO 全功能映射, 见 js/gamepad.js)
     scheme: 'kbm', padYaw: 240, padPitch: 120, padDz: Pad.PROFILE.deadzone, padExpo: Pad.PROFILE.expo, padInvY: false, rumble: true };
   let cfg = Object.assign({}, DEFAULT_CFG);
@@ -132,25 +133,44 @@
     }
   }
 
+  // 连接中 / 已连接时不让改传输方式和连接参数
+  function lockConn(on) {
+    for (const id of ['sel-transport', 'sel-baud', 'inp-host', 'inp-port']) $(id).disabled = on;
+  }
+  // 串口要选波特率, UDP 要填主机名和端口。经树莓派没有 LINK_STATUS, RSSI、丢包两格收起来 (顶栏放不下)
+  function showConnFields() {
+    const udp = $('sel-transport').value === 'udp';
+    $('sel-baud').hidden = udp;
+    $('inp-host').hidden = $('inp-port').hidden = !udp;
+    $('v-rssi').parentElement.hidden = $('v-loss').parentElement.hidden = udp;
+  }
+
   async function connect() {
     if (transport && transport.isOpen) return disconnect();
     const kind = $('sel-transport').value;
-    const t = kind === 'serial' ? new SerialTransport(parseInt($('sel-baud').value, 10)) : new SimTransport();
+    const t = kind === 'serial' ? new SerialTransport(parseInt($('sel-baud').value, 10))
+      : kind === 'udp' ? new UdpTransport(cfg.host, cfg.port) : new SimTransport();
     t.onData((u8) => parser.push(u8));
     t.onClose((why) => { logEvent(why, 'ev-bad'); afterDisconnect(); });
+    // 解析主机名可能要几秒: 连上之前按钮也锁住, 免得再点出第二个连接
+    lockConn(true);
+    $('btn-connect').disabled = true;
+    if (kind === 'udp') { $('btn-connect').textContent = '解析中…'; logEvent(`解析主机名 ${cfg.host}`); }
     try {
       const desc = await t.connect();
       transport = t;
       $('btn-connect').textContent = '断开';
       $('btn-connect').classList.add('danger');
-      $('sel-transport').disabled = $('sel-baud').disabled = true;
       st.estopSync = false;
       logEvent(`已连接: ${desc}`, 'ev-ok');
       window.addEventListener('beforeunload', beforeUnload);
     } catch (e) {
+      lockConn(false);
+      $('btn-connect').textContent = '连接';
       if (e && e.name === 'NotFoundError') logEvent('未选择串口', 'ev-warn');
       else { logEvent('连接失败: ' + (e.message || e), 'ev-bad'); toast('连接失败: ' + (e.message || e)); }
     }
+    $('btn-connect').disabled = false;
   }
   async function disconnect() {
     if (!transport) return;
@@ -167,7 +187,7 @@
     st.car = null; st.link = null; st.rtt = null;
     $('btn-connect').textContent = '连接';
     $('btn-connect').classList.remove('danger');
-    $('sel-transport').disabled = $('sel-baud').disabled = false;
+    lockConn(false);
     window.removeEventListener('beforeunload', beforeUnload);
   }
   function beforeUnload(e) { e.preventDefault(); e.returnValue = ''; }
@@ -909,9 +929,11 @@
     let txt = '', sub = '', cls = '';
     if (st.estop) txt = '紧急停止';
     else if (transport && !online) {
-      // LINK_STATUS 是桥端 ESP32 发的: peer_online 说的是车端 ESP32, 和 C 板在不在无关
       txt = '车辆离线'; cls = 'warn';
-      if (linkOk) sub = st.link.peer_online ? '车端 ESP32 在线, C 板没回状态 (没上电 / 串口没接 / 固件不对)' : '桥端收不到车端 ESP32 的包';
+      // 经树莓派没有 LINK_STATUS, pi_bridge 没开、网不通也不报错, 只能列出要查的
+      if (transport.name === 'udp') sub = '没收到 C 板状态: pi_bridge 开着吗、C 板上电了吗、电脑和树莓派在同一个网吗';
+      // LINK_STATUS 是桥端 ESP32 发的: peer_online 说的是车端 ESP32, 和 C 板在不在无关
+      else if (linkOk) sub = st.link.peer_online ? '车端 ESP32 在线, C 板没回状态 (没上电 / 串口没接 / 固件不对)' : '桥端收不到车端 ESP32 的包';
     } else if (st.mismatchT && now - st.mismatchT > 300) {
       txt = `车没进「${modeById(st.mode).name}」`; cls = 'warn';
       if (car.flags & L.FLAG.ESTOP) sub = '车上急停锁着';
@@ -972,8 +994,13 @@
     $('sel-scheme').onchange = (e) => setScheme(e.target.value);
     $('sel-transport').value = cfg.transport;
     $('sel-baud').value = String(cfg.baud);
-    $('sel-transport').onchange = (e) => { cfg.transport = e.target.value; saveCfg(); };
+    $('inp-host').value = cfg.host;
+    $('inp-port').value = cfg.port;
+    showConnFields();
+    $('sel-transport').onchange = (e) => { cfg.transport = e.target.value; saveCfg(); showConnFields(); };
     $('sel-baud').onchange = (e) => { cfg.baud = parseInt(e.target.value, 10); saveCfg(); };
+    $('inp-host').onchange = (e) => { cfg.host = e.target.value.trim() || DEFAULT_CFG.host; e.target.value = cfg.host; saveCfg(); };
+    $('inp-port').onchange = (e) => { cfg.port = clamp(parseInt(e.target.value, 10) || DEFAULT_CFG.port, 1, 65535); e.target.value = cfg.port; saveCfg(); };
     $('btn-connect').onclick = connect;
     $('btn-estop').onclick = () => setEstop(!st.estop);
     $('btn-team').onclick = () => setTeam(cfg.team === 'blue' ? 'red' : 'blue');
@@ -995,6 +1022,11 @@
     if (!SerialTransport.supported()) {
       const o = $('sel-transport').querySelector('option[value=serial]');
       o.textContent += ' (浏览器不支持)';
+    }
+    if (!UdpTransport.supported()) {
+      const o = $('sel-transport').querySelector('option[value=udp]');
+      o.textContent += ' (只有桌面版)';
+      o.disabled = true;
     }
     window.addEventListener('gamepadconnected', (e) => logEvent('手柄已连接: ' + e.gamepad.id, 'ev-ok'));
     window.addEventListener('gamepaddisconnected', () => logEvent('手柄已断开', 'ev-warn'));

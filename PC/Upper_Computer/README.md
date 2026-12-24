@@ -1,16 +1,17 @@
 # RM-Link 上位机
 
-RoboMaster 风格的遥控上位机：键盘 + 鼠标 (FPS 式鼠标锁定) / 虚拟摇杆 / 手柄输入，经 **两块 ESP32 (ESP-NOW)** 把控制帧发给车上的 C 板。
+RoboMaster 风格的遥控上位机：键盘 + 鼠标 (FPS 式鼠标锁定) / 虚拟摇杆 / 手柄输入，经 **两块 ESP32 (ESP-NOW)** 或 **树莓派 (Wi-Fi，只有桌面版)** 把控制帧发给车上的 C 板。
 
 ```
 PC (本软件, Web Serial) ──USB 921600──▶ 桥端 ESP32 ══ESP-NOW══▶ 车端 ESP32 ──UART 921600──▶ C 板 (pc_link + robot_cmd)
+PC (桌面版)             ═══════════════ UDP (Wi-Fi) ═══════════▶ 树莓派 pi_bridge ──CH340 921600──▶ C 板
 ```
 
 功能照 C 板云台工程（`Gimbal/Gimbal_test_JM`）的 `App/robot_cmd`：4 个模式，云台 yaw 给对地角、pitch 给编码器角，摩擦轮和开火。底盘最高速度、加速度、小陀螺转速在底盘板上定，上位机不下发参数。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
 ## 运行
 
-**桌面版 (推荐)**：双击 `dist/RM-Link-1.1.0-portable.exe`，免安装、可离线；`dist/RM-Link-1.1.0-setup.exe` 是安装包。`dist/` 里的 `RM-Link-1.0.0-portable.exe` 是旧协议（6 个模式、RC_INPUT、PARAM_SET），和 C 板对不上，别用。点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。桌面版关了后台降频，窗口不在前台控制循环也照常跑。
+**桌面版 (推荐)**：双击 `dist/RM-Link-1.1.0-portable.exe`，免安装、可离线；`dist/RM-Link-1.1.0-setup.exe` 是安装包。`dist/` 里的 `RM-Link-1.0.0-portable.exe` 是旧协议（6 个模式、RC_INPUT、PARAM_SET），和 C 板对不上，别用。传输方式选串口时点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。桌面版关了后台降频，窗口不在前台控制循环也照常跑。
 
 重新打包 exe（要联网；在 Windows 上执行同时得到便携版和安装包）：
 
@@ -19,7 +20,7 @@ npm install
 npm run dist:win
 ```
 
-**网页版**：纯前端，无依赖、可离线。需要 **Chrome / Edge 桌面版**（Web Serial）。
+**网页版**：纯前端，无依赖、可离线。需要 **Chrome / Edge 桌面版**（Web Serial）。网页里发不了 UDP，没有树莓派这种传输方式。
 
 - Windows：双击 `start.bat`（启动本地服务并打开浏览器）
 - 其他：`python -m http.server 8765` 后打开 <http://localhost:8765>
@@ -27,6 +28,24 @@ npm run dist:win
 网页版的控制循环是页面里的定时器，浏览器会给后台标签页降频，控制帧发不满 50 Hz，C 板 100 ms 收不到就无力。遥控时网页留在前台，或者用桌面版。
 
 没有硬件时选 **"模拟车"** 点连接。模拟车走真实协议字节流 (随机分包、1% 丢包)，照 C 板的 robot_cmd 做：100 ms 收不到控制帧无力、急停锁存并回 ACK、连上 2 s 后 IMU 才算好、云台斜坡 100°/s、pitch 软限位、跟随 / 小陀螺 / 不跟随时底盘怎么转；不模拟平移和电机离线。
+
+## 经树莓派 (UDP)
+
+两块 ESP32 换成一台树莓派：Pi 上的 `pi_bridge`（`Wireless/Pi_Bridge`）在 UDP 和 C 板 USART1（J30，经 CH340，921600）之间按帧透传。C 板固件不用改。
+
+1. 树莓派和电脑连同一个局域网（现在是小主机开的 FeixueAP），CH340 接 C 板 J30。
+2. 在树莓派上关掉蓝牙、启动桥（蓝牙和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开）：
+
+   ```bash
+   bluetoothctl power off
+   ~/RM_Infantry/Wireless/Pi_Bridge/build/pi_bridge /dev/ttyUSB0 921600 9000
+   ```
+
+3. 上位机传输方式选 **UDP → 树莓派**，主机名默认 `ywt-desktop`、端口默认 9000（和 `pi_bridge` 的一样），点连接。
+
+- 经树莓派没有 `LINK_STATUS`，顶栏的 RSSI、丢包两格收起来；在线看 `CAR_STATUS`，往返时间看 C 板回的心跳。
+- `pi_bridge` 没开、网络不通都**不报错**，只显示"车辆离线"；恢复以后不用重连，自己接上。
+- 两台电脑同时连时，回包跟着最后发包的那台走，会来回跳。
 
 ## 操作 (按 ` 键查看)
 
@@ -74,12 +93,12 @@ npm run dist:win
 ```
 index.html, css/, js/
   protocol.js     协议 (编码/解析/CRC), 浏览器与 Node 通用
-  transport.js    Web Serial 串口 + 模拟车
+  transport.js    Web Serial 串口 + UDP (树莓派) + 模拟车
   input.js        键鼠 / 摇杆 / 手柄 (键鼠方案下的辅助手柄)
   gamepad.js      手柄方案: 彩虹2 PRO (XInput) 归一化 + 按键事件
   app.js          控制解算 / 收发调度 / 渲染
 docs/PROTOCOL.md  协议文档
-electron/         桌面版外壳
+electron/         桌面版外壳 (UDP 在 main.js 里收发, preload.js 交给页面)
 firmware/         旧的 Arduino 版两块 ESP32 固件 (v1.0 协议), 已被 Wireless/ESP-NOW 取代, 不再用
 tests/
   protocol.test.js            node tests/protocol.test.js
@@ -93,6 +112,6 @@ tests/
 ## 固件
 
 - 两块 ESP32：`Wireless/ESP-NOW`（ESP-IDF，一个工程两种角色，`main/link_config.h` 的 `LINK_IS_BRIDGE` 1 编桥端、0 编车端；只透传帧，配对、信道、接线见它的 notes.md）。
-- C 板：`Shared/Link/pc_link`（拆帧、打包、急停锁存、100 ms 超时）+ 云台工程的 `App/robot_cmd`（把控制帧翻译成云台、底盘、发射的指令，回 CAR_STATUS、心跳、ACK），USART1 921600 接车端 ESP32。
+- C 板：`Shared/Link/pc_link`（拆帧、打包、急停锁存、100 ms 超时）+ 云台工程的 `App/robot_cmd`（把控制帧翻译成云台、底盘、发射的指令，回 CAR_STATUS、心跳、ACK），USART1 921600 接车端 ESP32 或树莓派的 CH340。
 
 > 改协议时同步 `js/protocol.js` 和 `Shared/Link/pc_link.h`，跑一遍 `node tests/protocol.test.js`。

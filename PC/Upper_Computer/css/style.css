@@ -66,6 +66,7 @@ small { color: var(--dim); font-weight: 400; }
   display: flex; align-items: baseline; gap: 6px; padding: 6px 11px; border-radius: 8px;
   background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); white-space: nowrap;
 }
+.pill[hidden] { display: none; }
 .pill .k { color: var(--dim); font-size: 11px; }
 .pill b { font: 600 14px var(--mono); min-width: 22px; text-align: right; }
 .pill em { font-style: normal; color: var(--faint); font-size: 11px; }
@@ -76,10 +77,12 @@ small { color: var(--dim); font-weight: 400; }
 @keyframes pulse { 50% { opacity: .45; } }
 
 .conn { display: flex; align-items: center; gap: 8px; }
-select {
+select, .conn input {
   background: #0d1522; border: 1px solid var(--line2); border-radius: 7px; padding: 6px 8px; outline: none;
 }
-select:focus { border-color: var(--accent); }
+select:focus, .conn input:focus { border-color: var(--accent); }
+#inp-host { width: 112px; }
+#inp-port { width: 66px; }
 .btn {
   background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line2); border-radius: 7px;
   padding: 6px 14px; cursor: pointer; transition: .15s;

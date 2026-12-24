@@ -2,11 +2,14 @@
  * RM-Link 桌面版 (Electron) 主进程
  *  - 加载同目录上一级的 index.html (与网页版共用同一套前端代码)
  *  - Web Serial: 由主进程弹出串口选择框
+ *  - UDP (树莓派上的 pi_bridge): 主进程收发, 经 preload.js 给页面
  *  - 去掉菜单栏 → Ctrl+W 等快捷键不会误关窗口
  *  - 已连接时关闭窗口会弹窗确认
  */
 'use strict';
-const { app, BrowserWindow, Menu, dialog, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, session, ipcMain } = require('electron');
+const dgram = require('dgram');
+const dns = require('dns');
 const path = require('path');
 
 app.setAppUserModelId('com.jjjg.rmlink');
@@ -29,6 +32,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(__dirname, 'preload.js'),
       backgroundThrottling: false, // 窗口在后台时控制循环不降频
     },
   });
@@ -95,8 +99,34 @@ function setupSerial() {
   ses.setDevicePermissionHandler((details) => details.deviceType === 'serial');
 }
 
+/* UDP 只有一个对端, 一个包就是一整帧, 原样转, 不拆不拼。
+ * 收发出错不断开: pi_bridge 没开、网络断了都只表现为收不到数据, 恢复以后接着收发。 */
+let udp = null;
+
+function closeUdp() {
+  if (udp) udp.close();
+  udp = null;
+}
+
+function setupUdp() {
+  ipcMain.handle('udp:open', async (event, host, port) => {
+    // 主机名只在这里解析一次, 之后直接发 IP; pi_bridge 只收 IPv4
+    const { address } = await dns.promises.lookup(host, { family: 4 });
+    closeUdp();
+    udp = dgram.createSocket('udp4');
+    udp.on('error', (e) => console.warn('udp', e.message)); // 没人接 error 事件主进程会崩
+    udp.on('message', (msg) => { if (!event.sender.isDestroyed()) event.sender.send('udp:data', msg); });
+    // connect 以后只收这个对端的包, send 不用再带地址
+    await new Promise((resolve, reject) => udp.connect(port, address, (err) => (err ? reject(err) : resolve())));
+    return address;
+  });
+  ipcMain.on('udp:send', (event, data) => { if (udp) udp.send(data); });
+  ipcMain.handle('udp:close', closeUdp);
+}
+
 app.whenReady().then(() => {
   setupSerial();
+  setupUdp();
   createWindow();
 });
 

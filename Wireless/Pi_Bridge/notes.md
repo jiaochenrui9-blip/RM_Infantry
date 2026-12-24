@@ -1,8 +1,8 @@
-# Pi_Bridge：Muse Pi Pro 当无线桥
+# Pi_Bridge：树莓派当无线桥
 
 > 记进度和注意事项。一步一个对话：开工前先看「当前进度」「开发流程」和这一步的条目；做完把结果记在这一步下面，再改「当前进度」。
 
-## 当前进度（2026-12-18）
+## 当前进度（2026-12-24）
 
 - 第 0 步做完：电脑上改、`git push -f board HEAD:main` 推到板子、`ssh k1` 编译运行的流程走通；CMake + 只打一行字的 main.c 在板子上 0 警告；CH340 接 C 板 J30，Pi 上是 `/dev/ttyUSB0`，921600 下 C 板 → Pi 通了（3 s 60 帧 CAR_STATUS，字节数正好对上）。细节见第 0 步下面的记录。
 - 直接在 main 上做，不开分支（见「开发流程」）。
@@ -24,17 +24,35 @@
 - 3b 做完（12-18，C 板 Gimbal_test_JM，没改代码）：电脑开两个端口冒充两台电脑。8 个该挡的包全记“长度不对”、一个字节没写进串口、对端不换；9 B、189 B、CRC16 错的帧原样转，C 板只丢了 CRC16 错的那帧；回包跟着最后一个发来有效包的走。对端关了以后 Pi 照发、发失败 0；板子回环上内核每帧都回了 ICMP 端口不可达，sendto 照样不报错（没 connect 的 UDP socket 不收这类错误）。电脑经 Wi-Fi 不回 ICMP。见第 3 步记录「3b」。
 - 3c 做完（12-18）：hb 10 分钟，电脑 ⇄ Pi 两个方向 0 丢（Pi 收 30000；C 板回 29953 个，电脑收到 29953 个），没回的 47 个全是 C 板合并了成串到的心跳；丢弃计数全程 0；Pi 收包间隔最大 67 ms，没有超过 100 ms 的；全程往返中位 5.1 ms（≈ Wi-Fi 2.3 + 串口 2.75）。见第 3 步记录「3c」。
 - **第 3 步做完。下一步第 4 步：RM-Link 加「UDP → Muse Pi」**（不是 Linux C 主线，agent 写、我审）。
+- 换树莓派 5（12-24 开始，代替 Muse Pi）：网线插在小主机板载口 `lanboard0`（100 Mbps）。
+  - 原来小主机这个口是 DHCP 客户端，等不到地址，试 4 次 × 45 s 就断开（链路本地地址也撤了）、过 5 分钟再试，只有每轮那 3 分钟连得上。12-24 把小主机的 `Wired connection 4` 改成 `ipv4.method shared`、`10.43.0.1/24`（改回去：`ipv4.method auto ipv4.addresses ''`），现在一直在线。
+  - 树莓派 `eth0` 是固定地址（连接 `h-vision-direct`：192.168.137.2/24，另有到 192.168.31.200 的路由，是别的项目的配置，不动），不会来要地址。经网线登录走链路本地地址：`ssh -J feixue -o HostKeyAlias=pi5 ywt@fe80::b64c:6fe5:f8a0:1eec%lanboard0`（主机密钥 `SHA256:VMy+MBUqTWxc2z2+iuj1pMXRPD9Ibh0bdONFZiRMTO8`），电脑公钥已装。
+  - 现状（12-24 读的）：Pi 5 Model B Rev 1.0，4 GB，Ubuntu 24.04.4（aarch64，内核 6.8.0-1060-raspi），glibc 2.39（和 Muse Pi 一样）；主机名 `ywt-desktop`，账号 `ywt`（在 dialout、sudo 组，sudo 要密码）；git、cmake、gcc、gdb、strace 都有，装了 ModemManager、没装 brltty，NTP 没对上。
+  - 仓库推到 `~/RM_Infantry`（推送时更新工作区，和 Muse Pi 一样），1589cf7 的 `pi_bridge` 编译 0 警告。
+  - 连上 FeixueAP：`wlan0` 10.42.0.10，默认路由走它；树莓派时钟慢约 2 分钟（和别的机器对日志时间要扣掉）。电脑加了 ssh 别名 `pi5`（HostName `ywt-desktop`，电脑要连着 FeixueAP）和 git 远程 `pi5`（`git push pi5 HEAD:main`，和 `board` 一个用法）。
+  - 短名解析（12-24）：问两个网口的 DNS（`10.42.0.1`、网线那头的 `192.168.10.1`），`ywt-desktop` 都回 `198.18.5.75`（代理软件常用的假 IP 段），电脑是靠局域网组播（LLMNR / mDNS）找到 Pi 的。出过一次 `ssh pi5` 报“请求的名称有效，但是找不到请求的类型的数据”，过一会儿再连就好了（Windows 的 ssh 连 8 次全通，每次 0.3 s），原因没定。解析不了时按 IP 连：`ssh -o HostName=10.42.0.10 pi5`（`pi5` 配了 `HostKeyAlias pi5`，主机密钥照样对得上）；RM-Link 主机名直接填 `10.42.0.10`。IP 是 DHCP 分的，可能变。
+  - 上位机显示“车辆离线”时分段查（不碰车）：树莓派上 `pgrep -a -x pi_bridge` 看它在不在跑；没在跑时，隔几秒读两次 `/proc/net/snmp` 的 `Udp:` 行，NoPorts 每秒涨约 55 说明电脑的包到了树莓派；再 `timeout 3 ~/RM_Infantry/Wireless/Pi_Bridge/build/pi_bridge /dev/ttyUSB0 921600 9001`（换个端口，上位机的包进不来，串口一个字节也不写），打出“状态 20 帧”说明 C 板在回。
+  - 链路老断（12-24）：`pi_bridge` 打“串口被挂断”退出，内核日志里是 CH340 从 USB 上掉线又重新识别，16:14 开机后到 17:03 掉了 15 次（多数在 17:00~17:02，一次 `device descriptor read/64, error -71`）；`pi_bridge` 没开、车不动时也掉。Wi-Fi 从开机起没断过。加固接线后不掉了，应是接触不良：17:05 起 `pi_bridge` 连续跑了 19 分钟，内核没有新的掉线记录；抽看最后 150 s，每秒都是 20 帧状态，收包最大间隔多数 14~37 ms，有一次 114 ms（超过 C 板 100 ms 的门限）。再掉就边晃线边看：`journalctl -kf -n 0 | grep --line-buffered -E 'disconnect|attached'`（`ywt` 在 adm 组，不用 sudo）。另有一次 CH340 没掉、C 板约 23 s 一个字节没发（“状态 0 帧”），之后自己好了，没查。
+  - 链路（假 C 板顶替串口，电脑、树莓派都在 FeixueAP）：`pi_bridge` 接伪终端 + python 假 C 板（树莓派 `/tmp/fake_cboard.py`，不进仓库，重启就没），`udp_probe.py --mode hb --host ywt-desktop` 60 s 发 3000 收 2995、`CAR_STATUS` 每秒 20、坏包 0。但往返中位 17.9 ms，回包间隔超过 100 ms 4 次（约 1.1 s），正好每 15 s 一次。电脑、树莓派同时对 10.42.0.1 每 100 ms 发一个 DNS 查询、各 60 s：电脑 0 次超过 300 ms（中位 2.1 ms），树莓派 4 次约 1 s、间隔 15 s（中位 11.1 ms），问题在树莓派这头。NetworkManager 没记到扫描、蓝牙没在搜索；原因是无线省电：原来开着（内核 `brcmf_cfg80211_set_power_mgmt: power save enabled`），`nmcli connection modify FeixueAP 802-11-wireless.powersave 2` 关掉、重连以后 15 s 一次的卡顿消失。同样的 hb 60 s：发 3000 收 2987，往返中位 15.9、最大 114 ms；`pi_bridge` 每秒收包最大间隔中位 59 ms、没有超过 100 ms 的，回程有 3 次回包间隔 110~131 ms。DNS 对打：电脑中位 2.0 ms、树莓派 8.7 ms，都没有超过 100 ms 的。
+  - 蓝牙对比（紧挨着各 60 s，条件同上）：关蓝牙（`bluetoothctl power off`，不用 sudo）发 3000 收 3000，往返中位 2.0、最大 47.8 ms，`pi_bridge` 每秒收包最大间隔中位 28 ms；开着时发 3000 收 2991，中位 9.1、最大 56.8 ms，收包间隔中位 58 ms。两次都没有超过 100 ms 的。树莓派 5 的蓝牙和 Wi-Fi 共用天线，跑 `pi_bridge` 前关掉。没设成开机就关（这块板像是别人的环境），以后做开机自启时放进服务里。
+  - CH340 挪到树莓派 5、接上 C 板（12-24）。C 板这头走串口（J30 + CH340），不走 C 板的 USB：固件不用改；C 板复位、烧录时 `/dev/ttyUSB0` 还在（USB CDC 会掉线重新枚举，`pi_bridge` 碰到挂断就退出）；USB 口留给波形。
+    - 只过串口（树莓派本机 `udp_probe.py --mode hb --host 127.0.0.1`，20 s）：发 1000 收 1000，往返 2.0~5.0、中位 3.6 ms。
+    - 电脑经 FeixueAP 全程 20 s（蓝牙开着，重启后会自己打开）：1000 个心跳全到了 Pi、全写进串口，C 板回了 721 个，这 721 个全到了电脑。少的 279 个是 Wi-Fi 让心跳成串到达、C 板一次只回最后一个（Pi 收包最大间隔每秒 58~71 ms，本机是 20 ms）。往返中位 17.9、最大 64.6 ms，回包间隔超过 100 ms 1 次。`CAR_STATUS` 每秒 20。
+    - 单独的充电宝供电，内核日志里没有欠压告警（只是轻负载）。
+    - 关蓝牙（`bluetoothctl power off`，不用 sudo）以后全程 60 s：3000 个心跳全到 Pi、全写进串口，C 板回 2997 个（少的 3 个是合并的），往返 2.9~32.3、中位 6.4 ms，回包间隔最大 51.3 ms、超过 100 ms 0 次；Pi 每秒收包最大间隔中位 28、最大 49 ms。**全程验通。** 重启以后蓝牙会自己打开，跑 `pi_bridge` 前要再关。
+    - 下一步是第 4 步（RM-Link 加 UDP）。用树莓派时主机名是 `ywt-desktop`，不是 Muse Pi 的 `k1`。
+- **第 4 步做完（12-24）：RM-Link 桌面版多了「UDP → 树莓派」**，经 Pi 连真 C 板显示在线、往返时间和 C 板状态（没使能），见第 4 步记录。当晚经 UDP 发过使能的模式（`pi_bridge` 打印 mode 2、3，flags 0x01），车上的动作没记。下一步第 5 步（联调 + 失控保护）。
 
 ## 要做成什么样
 
-RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse Pi Pro。
+RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成树莓派。
 
 ```
 现有（不动）：RM-Link ─USB 串口 921600─ 桥端 ESP32 ═ESP-NOW═ 车端 ESP32 ─UART 921600─ C 板 USART1
-新加：        RM-Link ═UDP（Wi-Fi，现在是小主机开的 FeixueAP）═ Muse Pi 上的 pi_bridge ─CH340 921600─ C 板 USART1
+新加：        RM-Link ═UDP（Wi-Fi，现在是小主机开的 FeixueAP）═ 树莓派上的 pi_bridge ─CH340 921600─ C 板 USART1
 ```
 
-- RM-Link 的「传输方式」下拉框加一项「UDP → Muse Pi」，填主机名（默认短名 `k1`，不用 `k1.local`，见「开发流程」）和端口；「串口 → ESP32 发射端」「模拟车」不动。
+- RM-Link 的「传输方式」下拉框加一项「UDP → 树莓派」，填主机名（默认短名 `ywt-desktop`）和端口（默认 9000）；「串口 → ESP32 发射端」「模拟车」不动。
 - C 板固件不改。两种桥到 C 板都是 J30（外壳丝印 UART2，即 USART1）这一个口、同样的帧，一次只能接一样：车端 ESP32，或者 Pi 的 CH340。
 - pi_bridge 做的事就是两块 ESP32 加起来做的事（见 Wireless/ESP-NOW/notes.md「做法」）：
   - UDP → 串口：一个 UDP 包就是一整帧，原样写串口，记下发包的地址。
@@ -497,17 +515,25 @@ RM-Link 多一种传输方式：桥可以用两块 ESP32，也可以换成 Muse 
 - 全程往返中位 5.1 ms ≈ 同一天 echo 的 2.3 ms + 第 1 步串口那段的 2.75 ms，加得上。3a 在手机热点上是 15.2 ms 对 echo 10.7 ms，多出 4.5 ms，那次没细分。
 - 3c 做完，第 3 步做完。
 
-### 第 4 步：RM-Link 加「UDP → Muse Pi」
+### 第 4 步：RM-Link 加「UDP → 树莓派」
 
 RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent 可以写，我审。
 
-- `electron/main.js`：主进程用 `dgram` 开 UDP。连接时主机名只解析一次（`dns.lookup` 走系统解析），之后直接发 IP，不要每个包都解析。主机名填短名 `k1`：手机热点下 `k1.local` 要解析 30 多秒，`k1` 第一次 2.7 s（见「开发流程」），连接时界面上要显示在解析。收到的包经 `webContents.send` 给页面。
+- `electron/main.js`：主进程用 `dgram` 开 UDP。连接时主机名只解析一次（`dns.lookup` 走系统解析），之后直接发 IP，不要每个包都解析。主机名默认短名 `ywt-desktop`（短名解析可能要几秒，见「开发流程」），连接时界面上要显示在解析。收到的包经 `webContents.send` 给页面。
 - `electron/preload.js`（新文件）：`contextBridge` 暴露 open / send / close / 收包回调。窗口开着 `sandbox: true`，preload 拿不到 dgram 这类 Node 模块，只能用 `contextBridge`、`ipcRenderer`，所以 UDP 只能放主进程。`package.json` 的 `build.files` 是逐个列的，要把 preload.js 加上，不然打出来的 exe 里没有。
 - `js/transport.js`：加 `UdpTransport`，接口和 `SerialTransport` 一样（`connect` / `disconnect` / `write` / `onData` / `onClose` / `isOpen` / `name`），`supported()` 看 preload 暴露的对象在不在。收到的字节照样喂 `L.Parser`，`app.js` 的收发逻辑不改。
 - `index.html` / `app.js`：下拉框加 `udp`，加主机、端口两个输入框，存进 cfg；网页版里这一项禁用（和不支持 Web Serial 时禁用串口一样）。
 - 要测：Pi 程序没开时发包，电脑这边会不会报错（端口不可达）。报错要当成“等待数据”，不要直接断开。
 - 验收：第一次 `npm install`（要下 Electron）；`npm test` 照旧过；`npm start` 开发版连 Pi（pi_bridge + C 板），显示在线、往返时间、C 板状态；选串口（ESP32）、模拟车照旧能用。最后 `npm run dist:win` 重新打 exe。
 - 文档：`PC/Upper_Computer/README.md` 写这种传输方式；`docs/PROTOCOL.md` 开头的链路图补一句 UDP（1 包 = 1 帧）。
+
+记录（2026-12-24）：
+
+- 做法：`electron/main.js` 用 `dgram` 开一个 connect 过的 socket（只收 Pi 这一个对端的包），`electron/preload.js` 把 open / send / close / onData 交给页面（`window.rmUdp`），`js/transport.js` 的 `UdpTransport` 和串口同一套接口，一次 `write` 发一个包。主机名只在连接时解析一次（IPv4），现在 `ywt-desktop` 解析约 20 ms。网页版里这一项禁用。
+- **pi_bridge 没开时电脑这边没有任何报错**：发到没人收的端口（本机回环、经 Wi-Fi 到 Pi 都试了，Electron 45.5.0 里的 Node 24.22.3），socket 的 error 事件和 send 回调都收不到错误。所以 UDP 不会自己断开，只显示“车辆离线”，横幅列出要查什么；pi_bridge 起来以后不用重连。
+- 经树莓派没有 LINK_STATUS，选 UDP 时顶栏的 RSSI、丢包两格收起来（不收的话逻辑宽 1536 时胶囊被裁 138 px；串口布局本来就裁 39 px）。
+- 本机假 pi_bridge 验过：收到的包全是正好一帧；对面没开 → 开 → 停 → 再开，不用重连就在线；主机名不存在报“连接失败”；模拟车、串口（假串口对象）连接和断开照常。
+- 真车（树莓派 5 + CH340 + C 板，不使能，连了约 25 s）：在线，往返界面值 8~14 ms，C 板状态有了（报云台 / 发射电机离线，多半没上 24 V）；20 s 收 497 帧，CRC 错 0。pi_bridge 每秒 UDP 收 55、发 25，长度不对、发失败 0，收包最大间隔 27~50 ms，只有最后一秒 92 ms（脚本那时截了图然后断开，推测是截图卡住页面，没单独验）。第 5 步长时间跑时看有没有超过 100 ms 的。
 
 ### 第 5 步：联调 + 失控保护
 
@@ -535,6 +561,8 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 
 ## 环境和硬件
 
+下面是 Muse Pi Pro 的；12-24 起换树莓派 5，它的情况见「当前进度」里「换树莓派 5」那一条。
+
 - 板子：Muse Pi Pro（K1，riscv64：8 核 SpacemiT X60，两簇各 4 核，最高 1.6 GHz，调速策略 performance，一直跑在 1.6 GHz；8 GB 内存，没有 swap；板载 64 GB eMMC，根分区 ext4 用了 12%），Bianbu 2.3.5（Ubuntu 24.04 底子），内核 6.6.63（PREEMPT，不是实时内核），开机进图形界面（labwc）；gcc 13.2.0、cmake 3.28.3、git 2.43.0、Python 3.12.3，装了 gdb、strace 6.8。
 - GPU（12-09 读的）：Imagination PowerVR，设备树 `imggpu@cac00000`（compatible `img,rgx`），驱动 pvrsrvkm 编进内核；K1 公开的规格写的是 BXE-2-32，板子上没读到型号字符串。用户态装了 img-gpu-powervr 24.2：EGL / OpenGL ES、Vulkan（`/etc/vulkan/icd.d/powervr_icd.json`）、OpenCL（`/etc/OpenCL/vendors/IMG.icd`）。`/dev/dri/renderD128` 是 root:render 660，ACL 只给了占着屏幕的 initer；feixue 不在 render、video 组，从 ssh 用不了（eglinfo 实测 Permission denied，退回 Mesa 的软件渲染 softpipe）。要用就 `sudo usermod -aG render,video feixue`，重新登录生效。Pi_Bridge 用不到。
 - Linux 账号 feixue（在 sudo、dialout 组），登录 shell zsh。主机名 `k1`，avahi 开着，电脑用短名 `k1` 解析（`k1.local` 在手机热点下每次要 30 多秒，见「开发流程」）。电脑用 `~/.ssh/id_ed25519` 免密登录，细节见 `D:\linux\notes.md`「MUSE Pi Pro SSH」。
@@ -549,12 +577,12 @@ RM-Link 桌面版能选 UDP，另外两种不变。不是 Linux C 主线，agent
 
 - CH340 在 Linux 上跑 921600：第 0 步 C 板 → Pi 读原始字节，3 s 60 帧、字节数正好对上、seq 连续；Pi → C 板 1c 验了（每 100 ms 一帧心跳，61 s 609 帧全回）。
 - Wi-Fi 省电、手机热点会不会让延迟偶尔超过 100 ms：第 2 步量了，会：手机热点隔一阵有几秒一段的卡顿，一次停 60~100 ms、最长 235 ms，看着是手机自己，不是 Pi 的省电（见第 2 步记录）。12-18 换成小主机开的 FeixueAP：60 s 没有一次超过 100 ms，往返中位 2.3 ms（见第 2 步记录「换网」）；3c 经 pi_bridge 跑 10 分钟，Pi 收包间隔最大 67 ms，有一段 4 s 的小卡顿（57~67 ms），没有超过 100 ms 的（见第 3 步记录「3c」）。更长的看第 5 步的 30 分钟。
-- Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步。第 2 步已知：经 Wi-Fi 时电脑收不到 Pi 回的 ICMP 端口不可达（Pi 发了，电脑的 recv 只是超时），所以 RM-Link 多半看不到报错，只是收不到数据；UDP 回包 Windows 防火墙没拦（第 2 步来回都通）。
+- Pi 程序没开时 RM-Link 的表现、Windows 防火墙：第 4 步量了，没有报错，只是收不到数据（见第 4 步记录）；UDP 回包 Windows 防火墙没拦（第 2 步、第 4 步来回都通）。
 
 ## 参考
 
 - 帧格式、CRC、测试向量：`PC/Upper_Computer/docs/PROTOCOL.md`。命令码、data 布局：`Shared/Link/pc_link.h`。合并后的命令码表、ESP32 桥的做法：`Wireless/ESP-NOW/notes.md`。
 - C 板这边：`Shared/Link/pc_link.c`、`pc_link_dma.c`，`Gimbal/Gimbal_test_RS05/App/robot_cmd/`，Gimbal_test_RS05/notes.md 最后几节。
-- RM-Link：`PC/Upper_Computer/js/transport.js`（传输层接口）、`js/app.js`（`tx()`、`onFrame()`、`connect()`）、`electron/main.js`。
+- RM-Link：`PC/Upper_Computer/js/transport.js`（传输层接口）、`js/app.js`（`tx()`、`onFrame()`、`connect()`）、`electron/main.js`、`electron/preload.js`。
 - 以前写的 Linux 串口代码：板子上 `~/study/gimbal_comm`（v1：`serial_open`、`print_hex`、Parser）、`~/study/serial_demo`。
 - Linux 学习笔记、板子刷机和 SSH：`D:\linux\notes.md`。

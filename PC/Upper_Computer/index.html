@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RM-Link 上位机</title>
-  <link rel="stylesheet" href="css/style.css?v=1.1.0-pad3" />
+  <link rel="stylesheet" href="css/style.css?v=1.1.0-udp" />
 </head>
 <body>
   <header class="topbar">
@@ -36,10 +36,13 @@
       <select id="sel-transport" title="传输方式">
         <option value="sim">模拟车 (无硬件)</option>
         <option value="serial">串口 → ESP32 发射端</option>
+        <option value="udp">UDP → 树莓派</option>
       </select>
       <select id="sel-baud" title="波特率">
         <option>115200</option><option>460800</option><option selected>921600</option><option>2000000</option>
       </select>
+      <input id="inp-host" type="text" title="树莓派的主机名或 IP" spellcheck="false" autocomplete="off" hidden />
+      <input id="inp-port" type="number" min="1" max="65535" title="pi_bridge 的 UDP 端口" hidden />
       <button class="btn primary" id="btn-connect">连接</button>
       <button class="btn icon" id="btn-team" title="切换红/蓝方配色">◐</button>
       <button class="btn icon" id="btn-full" title="全屏 + 键盘锁定 (可拦截 Ctrl+W)">⛶</button>
@@ -249,10 +252,10 @@
 
   <div class="credit">Created by JJJG</div>
 
-  <script src="js/protocol.js?v=1.1.0-pad3"></script>
-  <script src="js/transport.js?v=1.1.0-pad3"></script>
-  <script src="js/input.js?v=1.1.0-pad3"></script>
-  <script src="js/gamepad.js?v=1.1.0-pad3"></script>
-  <script src="js/app.js?v=1.1.0-pad3"></script>
+  <script src="js/protocol.js?v=1.1.0-udp"></script>
+  <script src="js/transport.js?v=1.1.0-udp"></script>
+  <script src="js/input.js?v=1.1.0-udp"></script>
+  <script src="js/gamepad.js?v=1.1.0-udp"></script>
+  <script src="js/app.js?v=1.1.0-udp"></script>
 </body>
 </html>
