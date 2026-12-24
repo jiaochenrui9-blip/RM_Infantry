@@ -8,7 +8,7 @@
 #include "Attitude.h"
 #include "PID.h"
 
-#define INS_CALIBRATE_SAMPLES    5000U     /* 到温后连续这么多个样本（约 5 s）用来标定，期间整车静止 */
+#define INS_CALIBRATE_SAMPLES    5000U     /* 到温后连续这么多个样本（约 5 s）用来标定，期间动了就重来 */
 #define INS_SAMPLE_TIMEOUT_MS    10U       /* 超过这么久没有新样本，valid 置 0、关加热；隔了这么久才来的那个样本不积分（中间转了多少不知道） */
 #define INS_TEMP_PERIOD_MS       100U      /* 更新加热的周期。每个样本都带着温度，但温度寄存器 1.28 s 才更新一次（手册 5.3.7） */
 #define INS_TEMP_BAND_C          0.25f     /* 标定期间温度要一直在目标 ±这么多以内（2 个 LSB），出去就从头标定 */
@@ -63,7 +63,7 @@ static void INS_UpdateFeedback(const float gyro_dps[3])
     ins_feedback.yaw_rate_dps = cosf(pitch_rad) * gyro_dps[2] + sinf(pitch_rad) * gyro_dps[0];
 }
 
-/* 从头标定：计数和两个累加和一起清。升温时、标定中温度出了范围、平均加速度不对时都走这里 */
+/* 从头标定：计数和两个累加和一起清。升温时、标定中温度出了范围或者动了、平均加速度不对时都走这里 */
 static void INS_RestartCalibration(void)
 {
     ins_calibrate_count = 0U;
@@ -153,6 +153,29 @@ static void INS_SetPWM(float PWM)
                           (uint32_t)(PWM * (float)(__HAL_TIM_GET_AUTORELOAD(ins_heat_tim) + 1U)));
 }
 
+/* 标定期间判断动没动：角速度、加速度的每个轴都和已累加样本的均值比，有一个超出阈值就算动了。
+   不能和 0 比：原始角速度带着零偏，加速度带着重力。整车绕竖直轴匀速慢转，两项都看不出来 */
+static uint8_t INS_IsStill(const BMI088_Data_t *sample)
+{
+    const float n = (float)ins_calibrate_count;
+    uint8_t i;
+
+    /* 第一个样本当基准，还没有均值可比 */
+    if (ins_calibrate_count == 0U)
+    {
+        return 1U;
+    }
+    for (i = 0U; i < 3U; i++)
+    {
+        if ((fabsf(sample->gyro_dps[i] - ins_gyro_sum[i] / n) > INS_GYRO_STILL_THRESHOLD_DPS) ||
+            (fabsf(sample->acc_g[i] - ins_acc_sum[i] / n) > INS_ACC_STILL_THRESHOLD_G))
+        {
+            return 0U;
+        }
+    }
+    return 1U;
+}
+
 void INS_GyroDrdy(uint32_t now_us)
 {
     /* 驱动拒绝时（上一个样本还没读完或者还没处理、没初始化）不记：这时记了，时刻就和缓冲区里的样本对不上。
@@ -204,10 +227,12 @@ void INS_Update(uint32_t now_tick)
 
         if (ins_calibrate_count < INS_CALIBRATE_SAMPLES)
         {
-            /* 标定要在恒温下做：温度不在目标 ±INS_TEMP_BAND_C 内就从头来，升温时计数一直停在 0。
-               上电 INS_HEAT_TIMEOUT_MS 后还没到温（没接 24 V 等）就不管温度了。标定完不再看温度 */
-            if ((fabsf(ins_bmi088_temp_pid.actual - ins_bmi088_temp_pid.target) > INS_TEMP_BAND_C) &&
-                (now_tick < INS_HEAT_TIMEOUT_MS))
+            /* 标定要在恒温、静止下做。温度不在目标 ±INS_TEMP_BAND_C 内就从头来，升温时计数一直停在 0；
+               上电 INS_HEAT_TIMEOUT_MS 后还没到温（没接 24 V 等）就不管温度了。动了也从头来，这一条不设超时：
+               带着运动标出来的零偏，只靠陀螺仪的时候会一直累积。标定完这两样都不再看 */
+            if (((fabsf(ins_bmi088_temp_pid.actual - ins_bmi088_temp_pid.target) > INS_TEMP_BAND_C) &&
+                 (now_tick < INS_HEAT_TIMEOUT_MS)) ||
+                (INS_IsStill(&sample) == 0U))
             {
                 INS_RestartCalibration();
             }

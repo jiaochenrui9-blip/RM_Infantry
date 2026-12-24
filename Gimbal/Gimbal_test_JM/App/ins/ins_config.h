@@ -19,4 +19,9 @@
    待定：取实测到温时间的 2 倍左右。比到温时间短的话，会在升温途中标定 */
 #define INS_HEAT_TIMEOUT_MS 120000U
 
+/* 静止阈值：标定期间样本和已累加样本的均值差超过它，就从头标定。
+   静止时陀螺噪声实测 RMS 约 0.27 °/s；加速度噪声按手册折算约 3 mg（板上没量过），停着还一直重来就放宽 */
+#define INS_GYRO_STILL_THRESHOLD_DPS    3.0f    /* °/s */
+#define INS_ACC_STILL_THRESHOLD_G       0.03f   /* g，相当于倾斜约 1.7° */
+
 #endif /* INS_CONFIG_H */
