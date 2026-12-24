@@ -235,15 +235,20 @@ def _repo_roots():
 
 
 def _header_files() -> Tuple[Dict[str, Path], str]:
-    """-> ({头文件名: 路径}, 来源说明)。优先读仓库里的源码，找不到再用打包时带进 exe 的那份。"""
+    """-> ({头文件名: 路径}, 来源说明)。优先读仓库里的源码，找不到再用打包时带进 exe 的那份。
+    底盘头可以没有（底盘工程不在仓库里时），那一组就没有默认值。"""
+    def present(files):
+        required = all(f.is_file() for name, f in files.items() if name != "chassis_config.h")
+        return {name: f for name, f in files.items() if f.is_file()} if required else {}
+
     for root in _repo_roots():
-        files = {name: root / rel for name, rel in HEADER_PATHS.items()}
-        if all(f.is_file() for f in files.values()):
+        files = present({name: root / rel for name, rel in HEADER_PATHS.items()})
+        if files:
             return files, f"工程源码（{root}）"
     bundle = getattr(sys, "_MEIPASS", None)
     if bundle:
-        files = {name: Path(bundle) / "config" / name for name in HEADER_PATHS}
-        if all(f.is_file() for f in files.values()):
+        files = present({name: Path(bundle) / "config" / name for name in HEADER_PATHS})
+        if files:
             return files, "exe 打包时的快照（找不到工程源码）"
     return {}, "没找到 config 头"
 

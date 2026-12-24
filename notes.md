@@ -1122,3 +1122,10 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
   1. `jm.c` 切 `RELAX` 时仅发一次 `DISABLE` 就清 `driving`，不确认 `0x280` ACK；若该帧丢失，在 1.8 上 50 ms 后会直接闩锁 bit7；且 1.8 的 `CLEAR_FAULT` 要求三相电流 ≤ 1 A，需要重试机制（重试有了：没清掉每 100 ms 再试一次；ACK 还是不看）。
   2. CAN 位时序不统一：云台 CAN1 与底盘 CAN2 为 71.4% 采样点 / `SJW=1TQ`，底盘 CAN1 为 81% / `SJW=4TQ`，过滑环和长线时云台 CAN1 / 底盘 CAN2 抗抖动偏弱。
   3. JM 1.8 租约与重发等新行为在电机固件侧尚未充分实机验收，调车遇异常需区分主机逻辑与电机固件问题。
+
+## 2026-12-24 GitHub 上只留 JM 版工程（本机文件没删）
+
+- 从仓库最新版本移除：`Chassis/Chassis_test`、`Chassis/Chassis_3508`、`Gimbal/Gimbal_test`、`Gimbal/Gimbal_test_RS05`、`Device_Test/RS05_test`，和只编这几个工程的 `Sim/HostTest`、`Sim/HostTest_RS05`、`Sim/CarSim`。要看内容查历史提交 `abef0c8`。
+- 本机这些目录都还在，`.git/info/exclude` 里忽略了，在里面改东西不会再进 git。别用 `git clean -x`，也别切到 `abef0c8` 或更早的提交再切回来：git 会用旧版覆盖这些忽略的文件，切回来时删掉。
+- 别处文档指向这些工程 notes 的地方（F405 板引脚表在 `Chassis_3508/notes.md`，IMU / 发射的说明在 `Gimbal_test_RS05/notes.md`，底盘上板步骤在 `Chassis_test/notes.md`）在 GitHub 上打不开了，本机照常能看。
+- `PC/Tuner_Computer` 底盘那组参数的默认值仍从 `Chassis_3508/App/chassis_config.h` 读，文件不在时这一组没有默认值（`Chassis_JM` 的单位不一样，不能直接换过去）。

@@ -148,7 +148,10 @@ class TestConfig(unittest.TestCase):
     def test_all_macros_found_and_in_range(self):
         entries, source = params.read_config()
         self.assertIn("工程源码", source)
+        files, _ = params._header_files()
         for p in params.PARAMS:
+            if p.header not in files:       # 底盘工程不在仓库里时没有底盘头
+                continue
             self.assertIn(p.macro, entries, p.macro)
             v = entries[p.macro].value
             self.assertTrue(p.lo <= v <= p.hi, f"{p.macro} = {v} 不在 {p.lo}~{p.hi}")
