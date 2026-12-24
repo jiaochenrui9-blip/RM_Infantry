@@ -15,7 +15,9 @@
       <span class="brand-ver" id="ver"></span>
     </div>
     <div class="conn">
-      <select id="port" title="发射端 ESP32 插在电脑上的串口"></select>
+      <select id="port" title="发射端 ESP32 插在电脑上的串口，或者经树莓派（UDP）"></select>
+      <input type="text" id="host" value="ywt-desktop" spellcheck="false" autocomplete="off" title="树莓派的主机名或 IP">
+      <input type="number" id="udp-port" value="9000" min="1" max="65535" title="pi_bridge 的 UDP 端口">
       <button class="icon-btn" id="refresh" title="刷新串口列表">
         <svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
       </button>
@@ -28,7 +30,7 @@
       <span class="pill" id="st-bridge" title="发射端 ESP32：每 200 ms 报一次链路状态"><i></i><span>发射端</span></span>
       <span class="pill" id="st-peer" title="车载端 ESP32：发射端最近 500 ms 收到过它的数据"><i></i><span>车载端</span></span>
       <span class="pill" id="st-car" title="主控：最近 1 s 回过心跳、状态、波形或应答"><i></i><span>主控</span></span>
-      <span class="stat narrow-hide" title="发射端收到车载端数据的信号强度"><small>RSSI</small><b id="st-rssi">—</b></span>
+      <span class="stat narrow-hide" id="st-rssi-wrap" title="发射端收到车载端数据的信号强度"><small>RSSI</small><b id="st-rssi">—</b></span>
       <span class="stat narrow-hide" title="心跳往返时间"><small>RTT</small><b id="st-rtt">—</b></span>
       <span class="stat" title="每秒收到的波形采样点"><small>波形</small><b id="st-wave">—</b></span>
       <span class="stat" id="st-loss-wrap"><small>丢帧</small><b id="st-loss">—</b></span>
@@ -86,7 +88,7 @@
         <div class="scope-wrap" id="scope-wrap">
           <canvas id="scope"></canvas>
           <div class="tooltip" id="tip" hidden></div>
-          <div class="empty" id="empty"><div><b id="empty-title">未连接</b><span id="empty-text">选发射端 ESP32 的串口后点「连接」；没带车可以选「离线仿真」先看效果</span></div></div>
+          <div class="empty" id="empty"><div><b id="empty-title">未连接</b><span id="empty-text">选发射端 ESP32 的串口或「树莓派」后点「连接」；没带车可以选「离线仿真」先看效果</span></div></div>
           <div class="paused-hint" id="paused-hint" hidden>已暂停 · 滚轮缩放 · 拖动平移 · 单击放 A / B 游标量周期 · 双击回到实时</div>
           <div class="banner" id="banner" hidden>
             <svg viewBox="0 0 16 16" class="banner-icon"><path d="M8 1.8 15 14H1z"/><path d="M8 6v4M8 12v.5" class="stroke-only"/></svg>

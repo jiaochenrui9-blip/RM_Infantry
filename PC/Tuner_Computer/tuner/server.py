@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from . import __version__
 from . import params
 from . import protocol as P
-from .link import Link, SerialTransport, list_ports
+from .link import Link, SerialTransport, UdpTransport, list_ports
 from .sim import SimTransport
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -272,10 +272,17 @@ class Hub:
 
     # ---------------------------------------------------------------- 界面指令
 
-    def connect(self, port: str, baud: int, group: int) -> None:
-        """打开串口。波形、参数不用在这里要：Link 一听到车端的心跳就会去开、去读"""
+    def connect(self, port: str, baud: int, group: int, host: str = "", udp_port: int = 0) -> None:
+        """打开串口、UDP 或仿真车，port 是串口号、"udp" 或 "sim"；host、udp_port 只给 UDP 用。
+        波形、参数不用在这里要：Link 一听到车端的心跳就会去开、去读"""
         self.disconnect()
-        transport = SimTransport() if port == "sim" else SerialTransport(port, baud)
+        if port == "sim":
+            transport, text = SimTransport(), "已连接离线仿真车"
+        elif port == "udp":
+            transport = UdpTransport(host, udp_port)
+            text = f"已连接树莓派 {transport.name}，等主控回应"
+        else:
+            transport, text = SerialTransport(port, baud), f"已打开 {port}（{baud}），等发射端 ESP32 的链路状态"
         with self.lock:
             self.port = port
             self.car = {}
@@ -283,8 +290,7 @@ class Hub:
             self.guard.reset()
             self.link = Link(transport, self.on_wave, self.on_event, [p.pid for p in params.PARAMS], group)
         self.broadcast(self._state())
-        self.broadcast({"t": "log", "level": "info",
-                        "text": "已连接离线仿真车" if port == "sim" else f"已打开 {port}（{baud}），等发射端 ESP32 的链路状态"})
+        self.broadcast({"t": "log", "level": "info", "text": text})
 
     def disconnect(self, reason: str = "") -> None:
         with self.lock:
@@ -311,7 +317,8 @@ class Hub:
             elif t == "ports":
                 client.send_json({"t": "ports", "list": list_ports()})
             elif t == "connect":
-                self.connect(m["port"], int(m.get("baud", 921600)), int(m.get("group", 0)))
+                self.connect(m["port"], int(m.get("baud", 921600)), int(m.get("group", 0)),
+                             str(m.get("host", "")), int(m.get("udpPort", 0)))
             elif t == "disconnect":
                 self.disconnect()
             elif t == "defines":

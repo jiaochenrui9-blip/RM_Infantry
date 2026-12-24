@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-链路层：串口（或仿真车）上收发协议帧。
+链路层：串口、UDP（经树莓派）或仿真车上收发协议帧。
 
 - 要回应的请求（写参数、读参数、激励、系统控制）等不到回应就重发，最多 3 次。空口会丢包。
 - 急停每 60 ms 发一次，直到车端回 ACK，约 1 s 还没有才算失败。
@@ -10,6 +10,7 @@
 - 丢帧按车端时间戳算：相邻两帧隔了几个正常间隔，就丢了几减一帧。
 """
 
+import socket
 import statistics
 import threading
 import time
@@ -74,6 +75,43 @@ class SerialTransport:
             self.ser.close()
         except Exception:
             pass
+
+
+class UdpTransport:
+    """经树莓派上的 pi_bridge（Wireless/Pi_Bridge）到 C 板。一个包就是一整帧：pi_bridge 按长度把关，
+    所以 write 一次只能给一帧。UDP 没有连接，pi_bridge 没开、网络断了都只是收不到数据，不当成链路断开。"""
+
+    is_sim = False
+
+    def __init__(self, host: str, port: int) -> None:
+        if not 1 <= port <= 65535:          # getaddrinfo 会把超范围的端口按 65536 取余，发到别处
+            raise OSError(f"UDP 端口要在 1～65535 之间：{port}")
+        try:
+            addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4]
+        except OSError as exc:
+            raise OSError(f"解析不了主机名 {host}：{exc}") from exc
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.connect(addr)             # 只收这个对端的包
+        self.name = f"{host}:{port}" + ("" if addr[0] == host else f"（{addr[0]}）")     # 带上解析出的地址，解析错了看得出来
+
+    def write(self, data: bytes) -> None:
+        try:
+            self.sock.send(data)
+        except OSError:                     # 网络一时不通。要回应的请求由 Link 重发
+            pass
+
+    def read(self, timeout: float = 0.05) -> bytes:
+        try:
+            self.sock.settimeout(timeout)
+            return self.sock.recv(2048)
+        except socket.timeout:
+            return b""
+        except OSError:                     # 对面端口没开时 Windows 在这里报“连接被重置”（10054）
+            time.sleep(timeout)
+            return b""
+
+    def close(self) -> None:
+        self.sock.close()
 
 
 class Link:

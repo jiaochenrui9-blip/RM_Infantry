@@ -227,11 +227,17 @@ input:disabled { opacity: 0.5; }
 .conn { display: flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 180px; }
 #port { flex: 0 1 270px; min-width: 110px; }
 #baud { width: 96px; }
+#host { width: 120px; text-align: left; }
+#udp-port { width: 58px; }
 #connect { min-width: 64px; justify-content: center; }
 #connect.on { background: var(--surface); color: var(--ink); border-color: var(--border-strong); }
 
 /* 连上以后波特率、刷新用不着，没连上时链路没有数可看，各自藏起来 */
 .connected #baud, .connected #refresh, body:not(.connected) .stat { display: none; }
+
+/* 选树莓派时波特率、刷新换成主机名和端口；不经 ESP32，没有发射端、车载端、RSSI */
+body:not(.udp) #host, body:not(.udp) #udp-port, .connected #host, .connected #udp-port,
+body.udp #baud, body.udp #refresh, body.udp #st-bridge, body.udp #st-peer, body.udp #st-rssi-wrap { display: none; }
 
 .status { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .pill {

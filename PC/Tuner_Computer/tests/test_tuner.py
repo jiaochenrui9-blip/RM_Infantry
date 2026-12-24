@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tuner import params, protocol as P  # noqa: E402
-from tuner.link import Link  # noqa: E402
+from tuner.link import Link, UdpTransport  # noqa: E402
 from tuner.sim import GIMBAL_PARAMS, Pid, SimCar, SimTransport  # noqa: E402
 
 HEADER = os.path.join(ROOT, "firmware", "common", "rm_tuner_protocol.h")
@@ -54,6 +54,70 @@ def crc16_ref(data, c=0xFFFF):
         for _ in range(8):
             c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
     return c
+
+
+class FakePiBridge:
+    """假的树莓派 pi_bridge：和真的一样按长度把关（一个包正好一帧），串口那头接仿真车，拆出的帧一帧一个包发回去"""
+
+    def __init__(self, car, port=0) -> None:
+        self.car = car
+        self.bad = []                   # 不是正好一帧、真 pi_bridge 会丢掉的包
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", port))
+        self.sock.settimeout(0.002)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        parser, peer = P.StreamParser(), None
+        while not self._stop.is_set():
+            try:
+                pkt, peer = self.sock.recvfrom(2048)
+                if 9 <= len(pkt) <= 189 and pkt[0] == P.SOF and len(pkt) == 9 + int.from_bytes(pkt[1:3], "little"):
+                    self.car.write(pkt)
+                else:
+                    self.bad.append(pkt)
+            except OSError:             # 超时；对面关了以后 Windows 报“连接被重置”
+                pass
+            for f in parser.feed(self.car.read(0.002)):
+                if peer:
+                    self.sock.sendto(P.pack(f.cmd, f.data, f.seq), peer)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+        self.sock.close()
+
+
+class TestUdp(unittest.TestCase):
+    def test_through_pi_bridge(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        with self.assertRaises(OSError):
+            UdpTransport("127.0.0.1", 70000)
+
+        events, waves = [], []
+        link = Link(UdpTransport("127.0.0.1", port), lambda *w: waves.append(w), events.append,
+                    [p.pid for p in params.PARAMS], 1)
+        time.sleep(0.5)                 # pi_bridge 还没开：链路不能自己断
+        self.assertFalse(link.closed)
+        self.assertFalse(link.snapshot()["car_alive"])
+
+        car = SimTransport()
+        self.addCleanup(car.close)
+        bridge = FakePiBridge(car, port)
+        self.addCleanup(bridge.close)
+        self.addCleanup(link.close)
+        ids = {p.pid for p in GIMBAL_PARAMS}
+        self.assertTrue(wait_until(lambda: waves and ids <= {e["id"] for e in list(events) if e["t"] == "param"}))
+        link.param_set(0x0205, 0.3)
+        self.assertTrue(wait_until(lambda: any(e["t"] == "param" and e["id"] == 0x0205 and e["state"] == "ok"
+                                               for e in list(events))))
+        self.assertEqual(bridge.bad, [])
 
 
 class TestProtocol(unittest.TestCase):
@@ -552,6 +616,16 @@ class TestServer(unittest.TestCase):
         self.assertEqual(self.until("guard")["change"]["id"], 0x0104)
         state = self.until("state", estop=True)
         self.assertEqual(state["mode"], P.MODE_RELAX)
+
+    def test_connect_udp(self):
+        car = SimTransport()
+        self.addCleanup(car.close)
+        bridge = FakePiBridge(car)
+        self.addCleanup(bridge.close)
+        ws_send(self.s, {"t": "connect", "port": "udp", "host": "127.0.0.1", "udpPort": bridge.port, "group": 0})
+        self.assertEqual(self.until("state")["port"], "udp")
+        self.assertIn("127.0.0.1", self.until("log")["text"])
+        self.until("param", id=0x0104)
 
     def test_closing_last_page_relaxes(self):
         ws_send(self.s, {"t": "connect", "port": "sim", "group": 0})

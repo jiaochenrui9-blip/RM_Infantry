@@ -659,8 +659,15 @@ function onPorts(list) {
   sel.replaceChildren();
   const opt = (v, t) => { const o = el("option", "", t); o.value = v; return o; };
   for (const p of list) sel.append(opt(p.dev, `${p.dev} · ${p.chip ? p.chip + " · " : ""}${p.desc}`));
-  sel.append(opt("sim", "离线仿真（演示用）"));
-  sel.value = list.some((p) => p.dev === prev) || prev === "sim" ? prev : (list.find((p) => p.chip)?.dev ?? "sim");
+  sel.append(opt("udp", "树莓派（UDP）"), opt("sim", "离线仿真（演示用）"));
+  sel.value = list.some((p) => p.dev === prev) || prev === "udp" || prev === "sim"
+    ? prev : (list.find((p) => p.chip)?.dev ?? "sim");
+  showLinkKind();
+}
+
+// 串口和树莓派在顶栏上显示的东西不一样，style.css 按 body.udp 切换
+function showLinkKind() {
+  document.body.classList.toggle("udp", $("port").value === "udp");
 }
 
 function onState(m) {
@@ -720,7 +727,7 @@ function onLink(m) {
   $("st-wave").textContent = m.wave_hz ? `${m.wave_hz} Hz` : "—";
   $("st-loss").textContent = m.wave_hz ? `${m.wave_loss.toFixed(1)}%` : "—";
   $("st-loss-wrap").classList.toggle("bad", m.wave_loss > 5);
-  $("st-loss-wrap").title = `按车端时间戳算的波形丢帧率（最近 2 s）\n串口收到 ${m.rx_ok} 帧，校验错 ${m.rx_err} 次`;
+  $("st-loss-wrap").title = `按车端时间戳算的波形丢帧率（最近 2 s）\n电脑收到 ${m.rx_ok} 帧，校验错 ${m.rx_err} 次`;
 }
 
 // 示波器上方的横幅。undo 给了就多一个“撤回这次修改”
@@ -831,8 +838,17 @@ $("connect").onclick = () => {
   if (S.connected) { send({ t: "disconnect" }); return; }
   const port = $("port").value;
   store.set("port", port);
-  send({ t: "connect", port, baud: Number($("baud").value), group: S.group });
+  const host = $("host").value.trim() || $("host").defaultValue;
+  const udpPort = Number($("udp-port").value) || Number($("udp-port").defaultValue);
+  $("host").value = host;
+  $("udp-port").value = udpPort;
+  store.set("host", host);
+  store.set("udpPort", udpPort);
+  send({ t: "connect", port, host, udpPort, baud: Number($("baud").value), group: S.group });
 };
+$("port").onchange = showLinkKind;
+$("host").value = store.get("host", $("host").defaultValue);
+$("udp-port").value = store.get("udpPort", Number($("udp-port").defaultValue));
 $("refresh").onclick = () => send({ t: "ports" });
 $("guard").onchange = () => send({ t: "guard", on: $("guard").checked });
 $("theme").onclick = () => {
@@ -929,14 +945,16 @@ setInterval(() => {
   if (!S.connected) {
     empty.hidden = false;
     $("empty-title").textContent = "未连接";
-    $("empty-text").textContent = "选发射端 ESP32 的串口后点「连接」；没带车可以选「离线仿真」先看效果";
+    $("empty-text").textContent = "选发射端 ESP32 的串口或「树莓派」后点「连接」；没带车可以选「离线仿真」先看效果";
   } else if (!fresh && scope.live) {
     const l = S.link;
+    const udp = document.body.classList.contains("udp");
     empty.hidden = false;
     $("empty-title").textContent = "等波形数据…";
-    $("empty-text").textContent = !l?.bridge ? "串口开了，还没收到发射端 ESP32 的链路状态：波特率、串口选对了吗"
-      : !l.bridge.peer ? "发射端在线，车载端 ESP32 没连上：车上通电了吗，信道一致吗"
-        : !l.car_alive ? "车载端在线，主控没回话：C 板上电了吗，它和车载端 ESP32 的串口接对了吗"
+    $("empty-text").textContent = !udp && !l?.bridge ? "串口开了，还没收到发射端 ESP32 的链路状态：波特率、串口选对了吗"
+      : !udp && !l.bridge.peer ? "发射端在线，车载端 ESP32 没连上：车上通电了吗，信道一致吗"
+        : !l?.car_alive ? (udp ? "主控没回话：pi_bridge 开着吗、C 板上电了吗、电脑和树莓派在同一个网吗"
+          : "车载端在线，主控没回话：C 板上电了吗，它和车载端 ESP32 的串口接对了吗")
           : l.tuner_ok === false ? "主控在线，但不回调参帧：C 板烧的固件里有 App/tuner 吗"
             : S.waveErr || "主控在线，正在开波形";
   } else {
