@@ -33,10 +33,10 @@
 #define CHASSIS_SPEED_KD           0.0f
 #define CHASSIS_SPEED_I_LIMIT_A    1.5f
 
-/* 尺寸（米），全向轮装在四角、轮轴指向车中心。这台车都待量：
-   轮子半径和 ELRS 工程 Omni_Remote.c 一样是 0.076；旋转半径 = 轮心到底盘中心的距离，先用那份代码里的 0.20 */
+/* 尺寸（米），全向轮装在四角、轮轴指向车中心：
+   轮子半径沿用 ELRS 工程 Omni_Remote.c 的 0.076；旋转半径 = 轮心到底盘中心的距离（实车量得约 0.27） */
 #define CHASSIS_WHEEL_RADIUS_M     0.076f
-#define CHASSIS_ROTATE_RADIUS_M    0.20f
+#define CHASSIS_ROTATE_RADIUS_M    0.27f
 
 /* 轮子转速上限（rad/s，JM 的输出轴就是轮子）：任一个轮子超过就 4 个一起等比例缩小。
    JM_test 直接给 Iq 空载实测能到约 20 rad/s，速度环要留余量 */
@@ -48,8 +48,8 @@
 #define CHASSIS_FOLLOW_MAX_DPS     180.0f
 
 /* 小陀螺转速，度/秒，正为俯视逆时针。
-   轮速 = R × ω / 轮子半径（R 0.20、r 0.076 时约 0.0459 rad/s 每 °/s） */
-#define CHASSIS_SPIN_DPS           250.0f
+   轮速 = R × ω / 轮子半径（R 0.27、r 0.076 时约 0.0620 rad/s 每 °/s） */
+#define CHASSIS_SPIN_DPS           200.0f
 
 /* 加速度限制：平移 m/s²（按速度向量的长度限），旋转 度/s²。 */
 #define CHASSIS_ACCEL_MPS2         5.0f

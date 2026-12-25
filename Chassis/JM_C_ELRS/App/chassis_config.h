@@ -34,9 +34,9 @@
 #define CHASSIS_SPEED_I_LIMIT_A     0.42f
 
 /* ===================== 底盘几何与限速参数 ===================== */
-/* 四角全向轮，轮轴指向底盘中心（单位：米，需按实车复测） */
+/* 四角全向轮，轮轴指向底盘中心（单位：米，旋转半径实车量得约 0.27，轮子半径待复测） */
 #define CHASSIS_WHEEL_RADIUS_M      0.076f
-#define CHASSIS_ROTATE_RADIUS_M     0.20f
+#define CHASSIS_ROTATE_RADIUS_M     0.27f
 
 /* 单个轮子角速度上限（rad/s）：超过时 4 轮等比例缩放以保持合成运动方向不变 */
 #define CHASSIS_WHEEL_MAX_RAD_S     15.0f
