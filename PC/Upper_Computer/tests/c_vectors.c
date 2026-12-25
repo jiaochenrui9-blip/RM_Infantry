@@ -26,6 +26,7 @@ static void hex(const uint8_t *b, uint16_t n)
 
 static void parse(const char *s)
 {
+    PcLink_Parser_t parser = {0};
     PcLink_RobotCmd_t rc;
     uint32_t ts = 0U;
     uint8_t seq = 0U;
@@ -41,7 +42,7 @@ static void parse(const char *s)
         {
             break;
         }
-        PcLink_RxByte((uint8_t)b);
+        PcLink_RxByte(&parser, (uint8_t)b);
         s = end;
     }
 

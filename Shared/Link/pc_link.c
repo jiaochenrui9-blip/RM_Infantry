@@ -16,14 +16,9 @@ _Static_assert(sizeof(PcLink_WaveBatch_t) == 168U, "波形 168 B，中间没有�
 
 #define PC_LINK_SOF         0xA5U
 #define PC_LINK_HEADER_LEN  5U      /* SOF、data_len、seq、CRC8 */
-#define PC_LINK_MAX_FRAME   (PC_LINK_MAX_DATA_LEN + PC_LINK_OVERHEAD)
-/* 调参帧最多排几个：主循环 1 ms 取一次，921600 bps 一毫秒最多来 8 个最短的（data 2 B，整帧 11 B） */
+/* 调参帧最多排几个：主循环 1 ms 取一次，921600 bps 一毫秒最多来 8 个最短的（data 2 B，整帧 11 B）；
+   USB 那路一个周期最多 64 B，来不了这么多 */
 #define PC_LINK_TUNER_QUEUE 8U
-
-/* 拆帧用。字段在帧里的位置：[0] SOF，[1][2] data_len，[3] seq，[4] CRC8，[5][6] cmd，
-   [7] 起是 data，最后 2 个字节是 CRC16。收到第几个字节就知道它是哪个字段，所以只记收了几个 */
-static uint8_t pc_link_frame[PC_LINK_MAX_FRAME];    /* 收到的原始字节，CRC 要按原样算 */
-static uint16_t pc_link_pos;                        /* pc_link_frame 里已有的字节数，0 = 在找帧头 */
 
 /* 拆出来的结果 */
 static PcLink_RobotCmd_t pc_link_robot_cmd;         /* 最新一帧控制帧 */
@@ -91,11 +86,11 @@ static void PcLink_QueueTunerFrame(uint16_t cmd, uint8_t seq, const uint8_t *dat
 }
 
 /* 收齐一帧、校验都过了：按命令码存结果。len 是 data 段的长度 */
-static void PcLink_ProcessFrame(uint16_t len)
+static void PcLink_ProcessFrame(const uint8_t *frame, uint16_t len)
 {
-    uint8_t seq = pc_link_frame[3];
-    uint16_t cmd = (uint16_t)(pc_link_frame[5] | ((uint16_t)pc_link_frame[6] << 8));
-    const uint8_t *data = &pc_link_frame[7];
+    uint8_t seq = frame[3];
+    uint16_t cmd = (uint16_t)(frame[5] | ((uint16_t)frame[6] << 8));
+    const uint8_t *data = &frame[7];
 
     switch (cmd)
     {
@@ -146,52 +141,55 @@ static void PcLink_ProcessFrame(uint16_t len)
 /* 帧头校验没过：开头那个 0xA5 是假的（噪声，或者数据里正好有个 0xA5）。
    真帧的 SOF 可能就在后面 4 个字节里：从其中第一个 0xA5 起挪到开头接着收，没有就重新找帧头。
    挪过来的最多 4 个字节，帧头还没收齐，不用马上再校验 */
-static void PcLink_Resync(void)
+static void PcLink_Resync(PcLink_Parser_t *parser)
 {
     uint16_t i = 1U;
 
-    while ((i < PC_LINK_HEADER_LEN) && (pc_link_frame[i] != PC_LINK_SOF))
+    while ((i < PC_LINK_HEADER_LEN) && (parser->frame[i] != PC_LINK_SOF))
     {
         i++;
     }
-    pc_link_pos = (uint16_t)(PC_LINK_HEADER_LEN - i);
-    memmove(pc_link_frame, &pc_link_frame[i], pc_link_pos);
+    parser->pos = (uint16_t)(PC_LINK_HEADER_LEN - i);
+    memmove(parser->frame, &parser->frame[i], parser->pos);
 }
 
-void PcLink_RxByte(uint8_t byte)
+/* 字段在帧里的位置：[0] SOF，[1][2] data_len，[3] seq，[4] CRC8，[5][6] cmd，[7] 起是 data，最后 2 个字节是 CRC16。
+   收到第几个字节就知道它是哪个字段，所以 parser 里只记收了几个 */
+void PcLink_RxByte(PcLink_Parser_t *parser, uint8_t byte)
 {
+    uint8_t *frame = parser->frame;
     uint16_t len;
 
     /* 找帧头：不是 0xA5 就丢。找到以后每个字节都按原样存，两个 CRC 要对原始字节算 */
-    if ((pc_link_pos == 0U) && (byte != PC_LINK_SOF))
+    if ((parser->pos == 0U) && (byte != PC_LINK_SOF))
     {
         return;
     }
-    pc_link_frame[pc_link_pos++] = byte;
-    if (pc_link_pos < PC_LINK_HEADER_LEN)
+    frame[parser->pos++] = byte;
+    if (parser->pos < PC_LINK_HEADER_LEN)
     {
         return;
     }
 
-    len = (uint16_t)(pc_link_frame[1] | ((uint16_t)pc_link_frame[2] << 8));
-    if (pc_link_pos == PC_LINK_HEADER_LEN)
+    len = (uint16_t)(frame[1] | ((uint16_t)frame[2] << 8));
+    if (parser->pos == PC_LINK_HEADER_LEN)
     {
-        /* 帧头收齐：校验 CRC8。长度也要查，超过上限 pc_link_frame 装不下 */
-        if ((PcLink_Crc8(pc_link_frame, 4U) != byte) || (len > PC_LINK_MAX_DATA_LEN))
+        /* 帧头收齐：校验 CRC8。长度也要查，超过上限 frame 装不下 */
+        if ((PcLink_Crc8(frame, 4U) != byte) || (len > PC_LINK_MAX_DATA_LEN))
         {
-            PcLink_Resync();
+            PcLink_Resync(parser);
         }
     }
-    else if (pc_link_pos == (uint16_t)(len + PC_LINK_OVERHEAD))
+    else if (parser->pos == (uint16_t)(len + PC_LINK_OVERHEAD))
     {
         /* 整帧收齐。帧头过了 CRC8，长度可信；CRC16 错就是这一帧坏了，整帧丢掉 */
-        uint16_t crc = (uint16_t)(pc_link_frame[7U + len] | ((uint16_t)byte << 8));
+        uint16_t crc = (uint16_t)(frame[7U + len] | ((uint16_t)byte << 8));
 
-        if (PcLink_Crc16(pc_link_frame, (uint16_t)(7U + len)) == crc)
+        if (PcLink_Crc16(frame, (uint16_t)(7U + len)) == crc)
         {
-            PcLink_ProcessFrame(len);
+            PcLink_ProcessFrame(frame, len);
         }
-        pc_link_pos = 0U;
+        parser->pos = 0U;
     }
 }
 

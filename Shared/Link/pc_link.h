@@ -4,9 +4,11 @@
 #include <stdint.h>
 
 /*
- * 上位机 ⇄ 桥端 ESP32 ═ESP-NOW═ 车端 ESP32 ⇄ 串口 ⇄ 本板。两块 ESP32 只透传，不看内容。
+ * 上位机到本板有两条路，帧一样，可以同时接着，中间的 ESP32、树莓派只透传：
+ *   桥端 ESP32 ═ESP-NOW═ 车端 ESP32 ⇄ 串口 ⇄ 本板（pc_link_dma.c）
+ *   Wi-Fi ═UDP═ 树莓派 pi_bridge ⇄ USB 虚拟串口 ⇄ 本板（pc_link_usb.c）
  * 这个文件只管协议：一个字节一个字节地拆帧（PcLink_RxByte），拆出来的帧存好结果，供别人来取。
- * 串口和 DMA 在 pc_link_dma.c，它把收到的字节交给 PcLink_RxByte。
+ * 两条路各拆各的帧，结果只存一份，后到的盖掉先到的。
  *
  * 帧和 RM-Link（Upper_Computer）、RM-Tuner（Tuner_Computer）一样，命令码两边合成一张表（见 ESP-NOW/notes.md）：
  *   SOF 0xA5 | data_len(u16) | seq(u8) | CRC8 | cmd(u16) | data(n) | CRC16，小端，帧长 n + 9
@@ -28,7 +30,7 @@
 #define PC_LINK_CMD_PARAM_GET   0x0402U     /* PC → 车：data 是参数 ID（u16）。读一个回 PARAM_VALUE；读全部逐个回，发完回 ACK */
 #define PC_LINK_CMD_PARAM_VALUE 0x0403U     /* 车 → PC：一个参数现在的值 */
 #define PC_LINK_CMD_STEP_TEST   0x0405U     /* PC → 车：激励；车端回 ACK */
-#define PC_LINK_CMD_SYS_CTRL    0x0406U     /* PC → 车：波形开关、恢复默认、云台使能；车端回 ACK */
+#define PC_LINK_CMD_SYS_CTRL    0x0406U     /* PC → 车：波形开关、恢复默认、云台使能、小陀螺；车端回 ACK */
 #define PC_LINK_CMD_ACK         0x0407U     /* 车 → PC：应答 */
 #define PC_LINK_CMD_WAVE_BATCH  0x0408U     /* 车 → PC：波形，一帧装几个采样（0x0404 一帧一个采样，本板不发） */
 
@@ -42,7 +44,8 @@
 #define PC_LINK_RESULT_OK           0U
 #define PC_LINK_RESULT_UNKNOWN      1U      /* 没有这个参数、波形组、激励对象 */
 #define PC_LINK_RESULT_OUT_OF_RANGE 2U      /* 数值超范围，激励会走出软限位 */
-#define PC_LINK_RESULT_READONLY     3U      /* 现在不许：有的参数闭环时不许改；没使能不许发激励；急停、RM-Link 在控时不许使能 */
+#define PC_LINK_RESULT_READONLY     3U      /* 现在不许：有的参数闭环时不许改；没使能不许发激励；急停、RM-Link 在控时不许使能；
+                                               云台没用 IMU 使能时不许开小陀螺 */
 #define PC_LINK_RESULT_ERROR        4U      /* 做不了：电机掉线、IMU 没好时使能；不认识的 action */
 
 /* 控制帧的 mode，数值是协议内容。RM-Link 只发 0~3 */
@@ -68,9 +71,10 @@
 
 /* SYS_CTRL 的 action（3 存 Flash 本板没做，回 ERROR；4 作废） */
 #define PC_LINK_SYS_WAVE_STOP       0U
-#define PC_LINK_SYS_WAVE_START      1U      /* arg 是波形组：0 yaw，1 pitch */
+#define PC_LINK_SYS_WAVE_START      1U      /* arg 是波形组：0 yaw，1 pitch，4 IMU */
 #define PC_LINK_SYS_RESET_PARAMS    2U      /* 全部参数恢复成编译时的值 */
 #define PC_LINK_SYS_GIMBAL_MODE     5U      /* 调参时云台的使能，arg：0 无力，1 编码器模式，2 IMU 模式（同 GimbalMode_e） */
+#define PC_LINK_SYS_CHASSIS_SPIN    6U      /* 调参时的小陀螺，arg：0 停，1 转 */
 
 /* STEP_TEST 的 type */
 #define PC_LINK_EXCITE_STOP         0U
@@ -160,7 +164,7 @@ typedef struct __attribute__((packed))
 typedef struct
 {
     uint32_t first_ms;      /* 第一个采样的 HAL tick */
-    uint8_t group;          /* 0 yaw，1 pitch */
+    uint8_t group;          /* 0 yaw，1 pitch，4 IMU */
     uint8_t channels;       /* 每个采样几个通道 */
     uint8_t samples;        /* 这一帧几个采样 */
     uint8_t period_ms;      /* 相邻两个采样隔多久，上位机用它推后面几个的时刻 */
@@ -176,10 +180,18 @@ typedef struct
     uint8_t data[sizeof(PcLink_StepTest_t)];    /* 上位机发来的几种里激励最长 */
 } PcLink_TunerFrame_t;
 
+/* 一条路的拆帧状态，全 0 就是初始状态。每条路自己存一份：两条路的字节混进同一份，两边的帧都会坏 */
+typedef struct
+{
+    uint8_t frame[PC_LINK_MAX_DATA_LEN + PC_LINK_OVERHEAD];     /* 收到的原始字节，CRC 要按原样算 */
+    uint16_t pos;                                               /* frame 里已有的字节数，0 = 在找帧头 */
+} PcLink_Parser_t;
+
 /* ---- 收 ---- */
 
-/* 收到一个字节就调一次（pc_link_dma.c 在主循环里调）。收齐一帧、校验都对，就按命令码存结果 */
-void PcLink_RxByte(uint8_t byte);
+/* 收到一个字节就调一次（pc_link_dma.c、pc_link_usb.c 在主循环里调），parser 是这条路自己的那份。
+   收齐一帧、校验都对，就按命令码存结果 */
+void PcLink_RxByte(PcLink_Parser_t *parser, uint8_t byte);
 
 /* 取最新的控制帧。在线（PC_LINK_TIMEOUT_MS 内收到过）且没急停返回 1，否则返回 0 */
 uint8_t PcLink_GetRobotCmd(PcLink_RobotCmd_t *cmd);

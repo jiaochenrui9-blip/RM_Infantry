@@ -4,7 +4,7 @@ RoboMaster 风格的遥控上位机：键盘 + 鼠标 (FPS 式鼠标锁定) / �
 
 ```
 PC (本软件, Web Serial) ──USB 921600──▶ 桥端 ESP32 ══ESP-NOW══▶ 车端 ESP32 ──UART 921600──▶ C 板 (pc_link + robot_cmd)
-PC (桌面版)             ═══════════════ UDP (Wi-Fi) ═══════════▶ 树莓派 pi_bridge ──CH340 921600──▶ C 板
+PC (桌面版)             ═══════════════ UDP (Wi-Fi) ═══════════▶ 树莓派 pi_bridge ──USB (虚拟串口)──▶ C 板
 ```
 
 功能照 C 板云台工程（`Gimbal/Gimbal_test_JM`）的 `App/robot_cmd`：4 个模式，云台 yaw 给对地角、pitch 给编码器角，摩擦轮和开火。底盘最高速度、加速度、小陀螺转速在底盘板上定，上位机不下发参数。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
@@ -31,15 +31,16 @@ npm run dist:win
 
 ## 经树莓派 (UDP)
 
-两块 ESP32 换成一台树莓派：Pi 上的 `pi_bridge`（`Wireless/Pi_Bridge`）在 UDP 和 C 板 USART1（J30，经 CH340，921600）之间按帧透传。C 板固件不用改。
+两块 ESP32 换成一台树莓派：Pi 上的 `pi_bridge`（`Wireless/Pi_Bridge`）在 UDP 和 C 板的 USB 虚拟串口（micro USB 口）之间按帧透传。固件要带 `Shared/Link/pc_link_usb`。
 
-1. 树莓派和电脑连同一个局域网（现在是小主机开的 FeixueAP），CH340 接 C 板 J30。
-2. 在树莓派上关掉蓝牙、启动桥（蓝牙和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开）：
+1. 树莓派和电脑连同一个局域网（现在是小主机开的 FeixueAP），或者让树莓派自己开 5 GHz 热点给电脑连（`Wireless/Pi_Bridge/tools/pi5_hotspot.sh`，用法在脚本开头，下面的主机名改填 `10.44.0.1`）；用**能传数据的** micro USB 线接树莓派的 USB 口和 C 板。
+2. 在树莓派上启动桥（脚本会先停掉上次没收尾的旧桥、关掉蓝牙：它和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开）：
 
    ```bash
-   bluetoothctl power off
-   ~/RM_Infantry/Wireless/Pi_Bridge/build/pi_bridge /dev/ttyUSB0 921600 9000
+   sh ~/RM_Infantry/Wireless/Pi_Bridge/tools/pi_bridge_usb.sh
    ```
+
+   一直停在「等 C 板的虚拟串口」就换一根确定能传数据的线、插到底：只能充电的线什么都认不到。
 
 3. 上位机传输方式选 **UDP → 树莓派**，主机名默认 `ywt-desktop`、端口默认 9000（和 `pi_bridge` 的一样），点连接。
 
@@ -112,6 +113,6 @@ tests/
 ## 固件
 
 - 两块 ESP32：`Wireless/ESP-NOW`（ESP-IDF，一个工程两种角色，`main/link_config.h` 的 `LINK_IS_BRIDGE` 1 编桥端、0 编车端；只透传帧，配对、信道、接线见它的 notes.md）。
-- C 板：`Shared/Link/pc_link`（拆帧、打包、急停锁存、100 ms 超时）+ 云台工程的 `App/robot_cmd`（把控制帧翻译成云台、底盘、发射的指令，回 CAR_STATUS、心跳、ACK），USART1 921600 接车端 ESP32 或树莓派的 CH340。
+- C 板：`Shared/Link/pc_link`（拆帧、打包、急停锁存、100 ms 超时）+ 云台工程的 `App/robot_cmd`（把控制帧翻译成云台、底盘、发射的指令，回 CAR_STATUS、心跳、ACK），USART1 921600 接车端 ESP32；树莓派走 C 板的 USB 虚拟串口（`Shared/Link/pc_link_usb`）。
 
 > 改协议时同步 `js/protocol.js` 和 `Shared/Link/pc_link.h`，跑一遍 `node tests/protocol.test.js`。

@@ -11,6 +11,7 @@
 #define PC_LINK_DMA_TX_LEN  512U
 
 static UART_HandleTypeDef *pc_link_uart;
+static PcLink_Parser_t pc_link_rx_parser;
 static uint8_t pc_link_rx_buffer[PC_LINK_DMA_RX_LEN];
 static uint16_t pc_link_last_position;      /* 上次处理到的位置 */
 /* 两块轮流：一块 DMA 正在发，不能碰；要发的先攒进另一块，前一块发完再换过来 */
@@ -81,18 +82,18 @@ void PcLink_DMA_Process(void)
     {
         for (uint16_t i = pc_link_last_position; i < position; i++)
         {
-            PcLink_RxByte(pc_link_rx_buffer[i]);
+            PcLink_RxByte(&pc_link_rx_parser, pc_link_rx_buffer[i]);
         }
     }
     else if (position < pc_link_last_position)
     {
         for (uint16_t i = pc_link_last_position; i < PC_LINK_DMA_RX_LEN; i++)
         {
-            PcLink_RxByte(pc_link_rx_buffer[i]);
+            PcLink_RxByte(&pc_link_rx_parser, pc_link_rx_buffer[i]);
         }
         for (uint16_t i = 0U; i < position; i++)
         {
-            PcLink_RxByte(pc_link_rx_buffer[i]);
+            PcLink_RxByte(&pc_link_rx_parser, pc_link_rx_buffer[i]);
         }
     }
     pc_link_last_position = position;
