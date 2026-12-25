@@ -1,5 +1,5 @@
 /*
- * 假的外设：时钟、IMU、CAN 上的两个 JM、接车端 ESP32 的串口（DMA）。和 Gimbal_test_JM 的真代码编在一起，
+ * 假的外设：时钟、IMU、CAN 上的两个 JM、接车端 ESP32 的串口（DMA）、接树莓派的 USB 虚拟串口。和 Gimbal_test_JM 的真代码编在一起，
  * test_firmware.py 用 fw_* 驱动它：每调一次 fw_step 走 1 ms，跑一遍真的 Robot_Loop。
  */
 
@@ -8,14 +8,16 @@
 #include <string.h>
 
 #include "BMI088.h"
-#include "USB.h"
 #include "can.h"
 #include "can_bus.h"
 #include "ins.h"
+#include "ins_config.h"
+#include "pc_link_usb.h"
 #include "robot.h"
 #include "spi.h"
 #include "tim.h"
 #include "usart.h"
+#include "usbd_cdc_if.h"
 
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan);    /* robot.c 里真的那个 */
 
@@ -82,6 +84,11 @@ void INS_GetFeedback(InsFeedback_t *feedback)
     *feedback = fake_imu;
 }
 
+float INS_GetTemp(void)
+{
+    return INS_TEMP_TARGET_C;
+}
+
 void BMI088_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     (void)hspi;
@@ -90,11 +97,6 @@ void BMI088_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 void BMI088_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
 {
     (void)hspi;
-}
-
-void Usb_SendGyro(const InsFeedback_t *imu)
-{
-    (void)imu;
 }
 
 /* ---- CAN1：两个 JM 和板间帧 0x110；CAN2：发射的大疆电机，不回话，只记下发给它们的 0x200 ---- */
@@ -286,6 +288,56 @@ static void Fake_UartTransmit(void)
     }
 }
 
+/* ---- USB 虚拟串口：对面（树莓派）一次写一包，板子没放行就写不进来；板子要发的等对面来取 ---- */
+
+USBD_HandleTypeDef hUsbDeviceFS;
+static USBD_CDC_HandleTypeDef fake_cdc;
+static uint8_t fake_usb_irq_off;            /* USB 的中断关着 */
+static uint8_t fake_usb_rx[64];             /* 收到的包都放这里：固件没处理完就放行，会被下一包盖掉 */
+static uint8_t fake_usb_rx_ready;           /* 板子放行了，能收下一包 */
+static const uint8_t *fake_usb_tx_data;     /* 正在发的，直接从固件的缓冲里读，理由同串口 */
+static uint16_t fake_usb_tx_len;
+
+void HAL_NVIC_DisableIRQ(int irq)
+{
+    (void)irq;
+    fake_usb_irq_off = 1U;
+}
+
+void HAL_NVIC_EnableIRQ(int irq)
+{
+    (void)irq;
+    fake_usb_irq_off = 0U;
+}
+
+/* 固件在主循环里动 USB 时要关着它的中断；正在发、没插的时候 CDC_Transmit_FS 不能调。做错了就当进了 Error_Handler */
+uint8_t CDC_Transmit_FS(uint8_t *Buf, uint16_t Len)
+{
+    if ((fake_usb_irq_off == 0U) || (hUsbDeviceFS.pClassData == NULL) || (fake_cdc.TxState != 0U))
+    {
+        Error_Handler();
+        return USBD_BUSY;
+    }
+    fake_cdc.TxState = 1U;
+    fake_usb_tx_data = Buf;
+    fake_usb_tx_len = Len;
+    return USBD_OK;
+}
+
+uint8_t USBD_CDC_ReceivePacket(USBD_HandleTypeDef *pdev)
+{
+    if (fake_usb_irq_off == 0U)
+    {
+        Error_Handler();
+    }
+    if (pdev->pClassData == NULL)
+    {
+        return USBD_FAIL;
+    }
+    fake_usb_rx_ready = 1U;
+    return USBD_OK;
+}
+
 /* ---- 给 Python 的 ---- */
 
 /* 上电。返回 0：固件没进 Error_Handler */
@@ -293,6 +345,46 @@ uint8_t fw_init(void)
 {
     Robot_Init();
     return fake_error;
+}
+
+/* 到现在为止进没进过 Error_Handler */
+uint8_t fw_get_error(void)
+{
+    return fake_error;
+}
+
+/* 插上（库自己放行第一包）、拔掉 USB */
+void fw_usb_plug(uint8_t in)
+{
+    fake_cdc.TxState = 0U;
+    fake_usb_rx_ready = in;
+    hUsbDeviceFS.pClassData = (in != 0U) ? &fake_cdc : NULL;
+    hUsbDeviceFS.dev_state = (in != 0U) ? USBD_STATE_CONFIGURED : USBD_STATE_DEFAULT;
+}
+
+/* 对面写一包（最多 64 B）。返回 1：板子收下了；0：还没放行 */
+uint8_t fw_usb_write(const uint8_t *data, uint16_t len)
+{
+    if (fake_usb_rx_ready == 0U)
+    {
+        return 0U;
+    }
+    fake_usb_rx_ready = 0U;
+    memcpy(fake_usb_rx, data, len);
+    PcLink_USB_RxCallback(fake_usb_rx, len);
+    return 1U;
+}
+
+/* 对面来取一次，返回取走几个字节。out 要有 512 B */
+uint16_t fw_usb_read(uint8_t *out)
+{
+    if (fake_cdc.TxState == 0U)
+    {
+        return 0U;
+    }
+    memcpy(out, fake_usb_tx_data, fake_usb_tx_len);
+    fake_cdc.TxState = 0U;
+    return fake_usb_tx_len;
 }
 
 /* 走 1 ms：电机回话、串口收 rx（最多 92 B）、串口发，再跑一遍主循环 */
@@ -320,9 +412,9 @@ uint16_t fw_take_tx(uint8_t *out)
     return len;
 }
 
-void fw_set_imu(uint8_t valid, float yaw_deg, float yaw_rate_dps)
+void fw_set_imu(uint8_t valid, float yaw_deg, float yaw_rate_dps, float pitch_deg, float pitch_rate_dps)
 {
-    fake_imu = (InsFeedback_t){.valid = valid, .yaw_deg = yaw_deg, .yaw_rate_dps = yaw_rate_dps};
+    fake_imu = (InsFeedback_t){valid, yaw_deg, pitch_deg, yaw_rate_dps, pitch_rate_dps};
 }
 
 /* 电机的状态：通没通电、故障码、位置（0.0001 rad）、速度（0.1 rad/s），电机自己的正方向 */

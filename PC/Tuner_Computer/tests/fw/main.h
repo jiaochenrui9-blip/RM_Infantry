@@ -26,6 +26,11 @@ static inline void __set_PRIMASK(uint32_t primask) { (void)primask; }
 static inline void __disable_irq(void) {}
 static inline void __enable_irq(void) {}
 
+/* 只有 USB 的中断会被单独开关，fake.c 记着它关没关 */
+#define OTG_FS_IRQn     67
+void HAL_NVIC_DisableIRQ(int irq);
+void HAL_NVIC_EnableIRQ(int irq);
+
 /* ---- CAN ---- */
 
 typedef struct

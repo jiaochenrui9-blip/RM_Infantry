@@ -4,10 +4,24 @@
 
 #include "pc_link.h"
 #include "pc_link_dma.h"
+#include "pc_link_usb.h"
 #include "robot_cmd_config.h"
 #include "user_math.h"
 
 static uint32_t robot_cmd_status_tick;      /* 上次发状态帧的 tick */
+static float robot_cmd_yaw_deg[2];          /* 上位机目标的两级低通：[0] 第一级，[1] 第二级 */
+static float robot_cmd_pitch_deg[2];
+
+/* 两级低通，每 1 ms 走一步，返回第二级：第一级追 target，第二级追第一级。
+   active 为 0 时不平滑，两级都直接等于 target */
+static float RobotCmd_Smooth(float stage[2], float target, uint8_t active)
+{
+    const float k = (active != 0U) ? (1.0f / ROBOT_CMD_TARGET_TAU_MS) : 1.0f;
+
+    stage[0] = Math_LowPassDeg180(stage[0], target, k);
+    stage[1] = Math_LowPassDeg180(stage[1], stage[0], k);
+    return stage[1];
+}
 
 static int16_t RobotCmd_ToCentiDeg(float deg)
 {
@@ -58,10 +72,11 @@ static void RobotCmd_SendReplies(uint32_t now_tick, const GimbalFeedback_t *gimb
         robot_cmd_status_tick = now_tick;
     }
 
-    /* 发送缓冲攒满时会丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
+    /* 两条路都发，上位机从哪条路来都收得到。发送缓冲攒满时会丢掉这次的（心跳、急停上位机会重发，状态 50 ms 后再发） */
     if (len > 0U)
     {
         (void)PcLink_DMA_Send(buf, len);
+        PcLink_USB_Send(buf, len);
     }
 }
 
@@ -72,8 +87,9 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     PcLink_RobotCmd_t rc;
     uint8_t active;
 
-    /* 1. 串口新收到的字节交给解析器，再取最新的控制帧 */
+    /* 1. 串口、USB 新收到的字节交给解析器，再取最新的控制帧 */
     PcLink_DMA_Process();
+    PcLink_USB_Process();
     active = PcLink_GetRobotCmd(&rc);
 
     /* 2. 上位机使能了、模式是 1~4、IMU 有效才动。IMU 无效时给云台 IMU 模式，云台会置故障锁在 RELAX，
@@ -87,8 +103,6 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     /* 3. 云台：对地角闭环，上位机给的就是对地目标。上位机无力时用状态帧里的角同步目标，
           云台从无力进闭环时目标也从当前角开始、按斜坡走过去，所以使能那一下不跳 */
     gimbal_cmd->mode = (active != 0U) ? GIMBAL_MODE_IMU : GIMBAL_MODE_RELAX;
-    gimbal_cmd->yaw_deg = (float)rc.yaw * 0.01f;
-    gimbal_cmd->pitch_deg = (float)rc.pitch * 0.01f;
 
     /* 4. 云台实际不在 IMU 模式时，底盘、发射也无力：电机掉线时云台把自己锁在 RELAX，
           底盘跟随、小陀螺要云台对地稳住，发射要云台瞄着。看 feedback 不看指令，所以上面云台的指令不跟着这条走，
@@ -98,7 +112,13 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
         active = 0U;
     }
 
-    /* 5. 底盘：PRECISE 当跟随（限速这版没做）；INDEPENDENT 底盘不转，上位机的 wz 不用 */
+    /* 5. 云台目标：上位机的目标一帧跳一格，直接给斜坡会一格一顿、把 yaw 敲抖，所以先平滑。
+          要放在第 4 步后面：云台还没进 IMU 的周期里两级都等于上位机的目标，使能、断线恢复时就从新目标开始，
+          不会先往断线前的旧目标走 */
+    gimbal_cmd->yaw_deg = RobotCmd_Smooth(robot_cmd_yaw_deg, (float)rc.yaw * 0.01f, active);
+    gimbal_cmd->pitch_deg = RobotCmd_Smooth(robot_cmd_pitch_deg, (float)rc.pitch * 0.01f, active);
+
+    /* 6. 底盘：PRECISE 当跟随（限速这版没做）；INDEPENDENT 底盘不转，上位机的 wz 不用 */
     chassis_cmd->mode = CHASSIS_MODE_RELAX;
     if (active != 0U)
     {
@@ -119,7 +139,7 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     chassis_cmd->vy_mps = (active != 0U) ? ((float)rc.vy * 0.001f) : 0.0f;
     chassis_cmd->gimbal_yaw_rel_deg = gimbal_fb->yaw_rel_deg;
 
-    /* 6. 发射：开摩擦轮 SPINUP，再按开火 FEED（摩擦轮没就绪时发射模块自己不拨）。单发这版当连发 */
+    /* 7. 发射：开摩擦轮 SPINUP，再按开火 FEED（摩擦轮没就绪时发射模块自己不拨）。单发这版当连发 */
     shoot_cmd->mode = SHOOT_MODE_RELAX;
     if ((active != 0U) && ((rc.flags & PC_LINK_FLAG_FRICTION) != 0U))
     {
@@ -128,6 +148,6 @@ void RobotCmd_Update(uint32_t now_tick, const InsFeedback_t *imu, const GimbalFe
     shoot_cmd->friction_rpm = ROBOT_CMD_FRICTION_RPM;
     shoot_cmd->feeder_rpm = ROBOT_CMD_FEEDER_RPM;
 
-    /* 7. 回帧：模式回整车实际在执行的，云台没进 IMU 时是无力 */
+    /* 8. 回帧：模式回整车实际在执行的，云台没进 IMU 时是无力 */
     RobotCmd_SendReplies(now_tick, gimbal_fb, shoot_fb, (active != 0U) ? rc.mode : (uint8_t)PC_LINK_MODE_RELAX);
 }

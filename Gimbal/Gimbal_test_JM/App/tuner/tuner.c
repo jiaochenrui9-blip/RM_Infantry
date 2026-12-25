@@ -5,13 +5,15 @@
 
 #include "pc_link.h"
 #include "pc_link_dma.h"
+#include "pc_link_usb.h"
 #include "user_math.h"
 
 /* 上位机 100 ms 发一次心跳，连丢 5 个算断开 */
 #define TUNER_PC_TIMEOUT_MS         500U
 
 /* 下面两个按控制周期数，一个周期约 1 ms */
-#define TUNER_WAVE_PERIOD           2U      /* 隔几个周期采一个波形点。空口丢帧多就改成 4，带宽减半 */
+#define TUNER_WAVE_PERIOD           4U      /* 隔几个周期采一个波形点，250 Hz 就是每秒 50 帧。500 Hz 的 100 帧在 RSSI −80 dBm 上下时空口发不完：
+                                               实测丢 9%~25%，心跳、应答也跟着堵在车端 */
 #define TUNER_REPORT_PERIOD         5U      /* 读全部参数时隔几个周期发一个：ESP32 一个参数发一个空口包，一口气发它排不下 */
 
 #define TUNER_EXCITE_MAX_HZ         50.0f
@@ -30,11 +32,14 @@
 #define TUNER_PITCH                 1U
 #define TUNER_AXIS_COUNT            2U
 
+#define TUNER_GROUP_IMU             4U      /* IMU 的波形组。协议里 2、3 是底盘、发射，本板没接 */
+
 static uint32_t tuner_cycle;                    /* 控制周期计数。波形抽点、激励计时按它，不按 HAL tick：
                                                    控制跟着陀螺仪跑，tick 偶尔走 0 或 2，正弦会一顿一顿 */
 
 static GimbalMode_e tuner_mode;                 /* 使能的模式，RELAX 就是没使能 */
 static float tuner_hold_deg[TUNER_AXIS_COUNT];  /* 停住的角，在 tuner_mode 的坐标系里 */
+static uint8_t tuner_spin;                      /* 小陀螺开着 */
 
 static PcLink_StepTest_t tuner_excite;          /* 正在发的激励，type 是 STOP 就是没有 */
 static uint32_t tuner_excite_start;             /* 开始时的 tuner_cycle */
@@ -53,8 +58,9 @@ static void Tuner_Send(uint16_t cmd, const void *data, uint16_t len)
     uint8_t frame[PC_LINK_MAX_DATA_LEN + PC_LINK_OVERHEAD];
     uint16_t frame_len = PcLink_Pack(frame, sizeof(frame), cmd, data, len);
 
-    /* 发送缓冲满了就丢：参数、应答上位机等不到会重发，波形它按时间戳能看出丢了几帧 */
+    /* 两条路都发。发送缓冲满了就丢：参数、应答上位机等不到会重发，波形它按时间戳能看出丢了几帧 */
     (void)PcLink_DMA_Send(frame, frame_len);
+    PcLink_USB_Send(frame, frame_len);
 }
 
 static void Tuner_SendAck(uint16_t cmd, uint8_t seq, uint8_t result)
@@ -195,7 +201,23 @@ static uint8_t Tuner_SetMode(uint8_t request, const InsFeedback_t *imu, const Gi
         tuner_hold_deg[TUNER_PITCH] = Math_Clamp(gimbal_fb->pitch_rel_deg, min_deg, max_deg);
     }
     tuner_excite.type = PC_LINK_EXCITE_STOP;
+    tuner_spin = 0U;
     tuner_mode = mode;
+    return PC_LINK_RESULT_OK;
+}
+
+/* 开、停小陀螺。底盘转的时候枪口要靠 IMU 对地稳住，编码器模式下会跟着底盘一起甩，所以只有 IMU 模式能开；停随时都行 */
+static uint8_t Tuner_SetSpin(uint8_t request)
+{
+    if (request > 1U)
+    {
+        return PC_LINK_RESULT_OUT_OF_RANGE;
+    }
+    if ((request != 0U) && (tuner_mode != GIMBAL_MODE_IMU))
+    {
+        return PC_LINK_RESULT_READONLY;
+    }
+    tuner_spin = request;
     return PC_LINK_RESULT_OK;
 }
 
@@ -280,7 +302,7 @@ static float Tuner_ExciteOffset(void)
 
 static uint8_t Tuner_StartWave(uint8_t group)
 {
-    if (group >= TUNER_AXIS_COUNT)
+    if ((group >= TUNER_AXIS_COUNT) && (group != TUNER_GROUP_IMU))
     {
         return PC_LINK_RESULT_UNKNOWN;
     }
@@ -290,6 +312,26 @@ static uint8_t Tuner_StartWave(uint8_t group)
     tuner_wave.period_ms = TUNER_WAVE_PERIOD;
     tuner_wave_on = 1U;
     return PC_LINK_RESULT_OK;
+}
+
+/* IMU 那一组：0 IMU 的 yaw  1 编码器的 yaw  2 车头的对地角（前两个相减）  3 IMU 的 pitch  4 编码器的 pitch（°）
+   5、6 yaw、pitch 角速度（°/s）  7 BMI088 温度（℃）
+   没用磁力计，yaw 漂不漂看通道 2：车不动时它本来不变，走了多少就是漂了多少，云台有没有力、转没转都一样 */
+static void Tuner_GetImuWave(float ch[PC_LINK_WAVE_CHANNELS])
+{
+    InsFeedback_t imu;
+    GimbalFeedback_t gimbal_fb;
+
+    INS_GetFeedback(&imu);
+    Gimbal_GetFeedback(&gimbal_fb);
+    ch[0] = imu.yaw_deg;
+    ch[1] = gimbal_fb.yaw_rel_deg;
+    ch[2] = Tuner_YawOffset(GIMBAL_MODE_IMU, &gimbal_fb);
+    ch[3] = imu.pitch_deg;
+    ch[4] = gimbal_fb.pitch_rel_deg;
+    ch[5] = imu.yaw_rate_dps;
+    ch[6] = imu.pitch_rate_dps;
+    ch[7] = INS_GetTemp();
 }
 
 void Tuner_SendWave(uint32_t now_tick)
@@ -303,7 +345,14 @@ void Tuner_SendWave(uint32_t now_tick)
     {
         tuner_wave.first_ms = now_tick;
     }
-    Gimbal_GetWave(tuner_wave.group, tuner_wave.ch[tuner_wave.samples]);
+    if (tuner_wave.group == TUNER_GROUP_IMU)
+    {
+        Tuner_GetImuWave(tuner_wave.ch[tuner_wave.samples]);
+    }
+    else
+    {
+        Gimbal_GetWave(tuner_wave.group, tuner_wave.ch[tuner_wave.samples]);
+    }
     tuner_wave.samples++;
     if (tuner_wave.samples >= PC_LINK_WAVE_SAMPLES)
     {
@@ -328,6 +377,8 @@ static uint8_t Tuner_SysCtrl(const PcLink_SysCtrl_t *request, const InsFeedback_
         return (Gimbal_ResetParams() == HAL_OK) ? PC_LINK_RESULT_OK : PC_LINK_RESULT_READONLY;
     case PC_LINK_SYS_GIMBAL_MODE:
         return Tuner_SetMode(request->arg, imu, gimbal_fb);
+    case PC_LINK_SYS_CHASSIS_SPIN:
+        return Tuner_SetSpin(request->arg);
     default:
         return PC_LINK_RESULT_ERROR;
     }
@@ -393,7 +444,8 @@ static void Tuner_ProcessFrame(const PcLink_TunerFrame_t *frame, const InsFeedba
     }
 }
 
-void Tuner_Update(const InsFeedback_t *imu, const GimbalFeedback_t *gimbal_fb, GimbalCmd_t *gimbal_cmd)
+void Tuner_Update(const InsFeedback_t *imu, const GimbalFeedback_t *gimbal_fb,
+                  GimbalCmd_t *gimbal_cmd, ChassisCmd_t *chassis_cmd)
 {
     PcLink_TunerFrame_t frame;
     PcLink_RobotCmd_t robot_cmd;
@@ -424,10 +476,11 @@ void Tuner_Update(const InsFeedback_t *imu, const GimbalFeedback_t *gimbal_fb, G
         Tuner_ReportNext();
     }
 
-    /* 4. 给云台的指令。没使能就不动它，听 robot_cmd 的 */
+    /* 4. 给云台、底盘的指令。没使能就不动它们，听 robot_cmd 的 */
     if (tuner_mode == GIMBAL_MODE_RELAX)
     {
-        tuner_excite.type = PC_LINK_EXCITE_STOP;    /* 再使能时不接着发 */
+        tuner_excite.type = PC_LINK_EXCITE_STOP;    /* 再使能时不接着发，也不接着转 */
+        tuner_spin = 0U;
         return;
     }
     gimbal_cmd->mode = tuner_mode;
@@ -443,5 +496,10 @@ void Tuner_Update(const InsFeedback_t *imu, const GimbalFeedback_t *gimbal_fb, G
         {
             gimbal_cmd->pitch_deg += Tuner_ExciteOffset();
         }
+    }
+    /* 和 robot_cmd 一样看云台实际在不在 IMU 模式。平移速度 robot_cmd 已经给了 0 */
+    if ((tuner_spin != 0U) && (gimbal_fb->mode == GIMBAL_MODE_IMU))
+    {
+        chassis_cmd->mode = CHASSIS_MODE_SPIN;
     }
 }

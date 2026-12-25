@@ -57,7 +57,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/robot_cmd/robot_cmd.c
     App/shoot/shoot.c
     App/tuner/tuner.c
-    App/USB/USB.c
 
     # 云台使用 YHorizon-JM（原生协议），发射机构使用大疆电机
     ${SHARED_DIR}/Devices/JM/jm.c
@@ -72,12 +71,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${SHARED_DIR}/Devices/BMI088/BMI088.c
     ${SHARED_DIR}/Devices/IST8310/IST8310.c
     ${SHARED_DIR}/BSP/can_bus.c
-    ${SHARED_DIR}/BSP/vofa.c
     # 板间通信，和底盘板共用一份：云台板只用 ChassisLink_SendCmd
     ${SHARED_DIR}/Link/chassis_link.c
-    # 上位机经 ESP32 的串口帧，和 RM-Link、RM-Tuner 同一个格式
+    # 上位机的帧，和 RM-Link、RM-Tuner 同一个格式：经 ESP32 走串口，经树莓派走 USB
     ${SHARED_DIR}/Link/pc_link.c
     ${SHARED_DIR}/Link/pc_link_dma.c
+    ${SHARED_DIR}/Link/pc_link_usb.c
 )
 
 # Add include paths
@@ -88,7 +87,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/robot_cmd
     App/shoot
     App/tuner
-    App/USB
 
     ${SHARED_DIR}/Devices/JM
     ${SHARED_DIR}/Devices/DJI_Driver

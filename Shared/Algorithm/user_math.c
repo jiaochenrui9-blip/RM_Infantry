@@ -25,3 +25,13 @@ float Math_WrapDeg180(float deg)
     }
     return deg - 180.0f;
 }
+
+float Math_LowPass(float last, float input, float k)
+{
+    return last + (input - last) * k;
+}
+
+float Math_LowPassDeg180(float last, float input, float k)
+{
+    return Math_WrapDeg180(last + Math_WrapDeg180(input - last) * k);
+}

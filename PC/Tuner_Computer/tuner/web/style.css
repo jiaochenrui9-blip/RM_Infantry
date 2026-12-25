@@ -264,7 +264,7 @@ body.udp #baud, body.udp #refresh, body.udp #st-bridge, body.udp #st-peer, body.
 
 .arm { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
 .arm .seg button:disabled { opacity: 0.45; cursor: default; }
-.arm .seg button.on:not([data-value="0"]) { background: var(--accent); color: #fff; font-weight: 600; }
+.arm .seg button.on:not([data-value="0"]), #spin.on { background: var(--accent); color: #fff; font-weight: 600; }
 #estop { height: 32px; }
 
 /* ---------------------------------------------------------------- 布局 */

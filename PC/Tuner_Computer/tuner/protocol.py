@@ -52,6 +52,7 @@ SYS_RESET_DEFAULT = 2
 SYS_SAVE_FLASH = 3
 # SYS_CTRL 的 4 作废，急停用 CMD_ESTOP（和 RM-Link 同一个命令码、同一个布局）
 SYS_GIMBAL_MODE = 5         # 云台使能，arg 是下面的 MODE_*（同固件的 GimbalMode_e）
+SYS_CHASSIS_SPIN = 6        # 小陀螺，arg：0 停，1 转；云台用 IMU 使能着才能转
 
 MODE_RELAX = 0
 MODE_ENCODER = 1

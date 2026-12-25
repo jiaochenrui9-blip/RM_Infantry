@@ -21,6 +21,7 @@ sys.path.insert(0, ROOT)
 
 from tuner import params, protocol as P  # noqa: E402
 from tuner.link import Link, UdpTransport  # noqa: E402
+from tuner.server import Guard  # noqa: E402
 from tuner.sim import GIMBAL_PARAMS, Pid, SimCar, SimTransport  # noqa: E402
 
 HEADER = os.path.join(ROOT, "firmware", "common", "rm_tuner_protocol.h")
@@ -397,6 +398,42 @@ class TestLink(unittest.TestCase):
         car.state = P.STATE_NORMAL
         self.assertTrue(wait_until(lambda: car.count(P.CMD_SYS_CTRL, relax) > 0))
 
+    def test_spin_follows_car(self):
+        """小陀螺以车端的应答为准；换模式、急停、心跳说无力，都算停了"""
+        car = FakeCar()
+        link = self.open(car)
+        car.result = P.STATUS_READONLY
+        link.set_spin(True)
+        self.assertTrue(wait_until(lambda: self.of("ack", what="spin", ok=False)))
+        self.assertIn("IMU", self.of("ack", what="spin")[0]["reason"])
+        self.assertFalse(link.spin)
+
+        for stop in (lambda: link.set_spin(False), lambda: link.set_mode(P.MODE_ENCODER), link.estop,
+                     lambda: setattr(car, "state", P.STATE_RELAX)):
+            car.result, car.state = P.STATUS_OK, P.STATE_NORMAL
+            link.set_mode(P.MODE_IMU)
+            self.assertTrue(wait_until(lambda: link.mode == P.MODE_IMU))
+            link.set_spin(True)
+            self.assertTrue(wait_until(lambda: link.spin))
+            stop()
+            self.assertTrue(wait_until(lambda: not link.spin))
+
+    def test_unconfirmed_spin_is_stopped(self):
+        """开小陀螺三次都没等到应答：车上可能已经在转，补发停。等重发时换了模式就不再发"""
+        on, off = (P.SYS_CTRL.pack(P.SYS_CHASSIS_SPIN, arg) for arg in (1, 0))
+        car = FakeCar()
+        car.silent = True
+        link = self.open(car)
+        link.set_spin(True)
+        self.assertTrue(wait_until(lambda: self.of("ack", what="spin", on=True, ok=False)))
+        self.assertTrue(wait_until(lambda: car.count(P.CMD_SYS_CTRL, off) > 0))
+        self.assertEqual(car.count(P.CMD_SYS_CTRL, on), 3)
+
+        link.set_spin(True)
+        link.set_mode(P.MODE_ENCODER)
+        time.sleep(0.3)
+        self.assertEqual(car.count(P.CMD_SYS_CTRL, on), 4)
+
     def test_estop_cancels_enable_and_reports_lock(self):
         car = FakeCar()
         link = self.open(car)
@@ -478,12 +515,13 @@ class TestSim(unittest.TestCase):
             last = sign or last
         return peak - 10.0, flips
 
-    def test_yaw_config_gains_stable_high_gain_oscillates(self):
-        overshoot, flips = self._step(params.config_values()[0x0104])
-        self.assertLess(overshoot, 2.0)
-        self.assertLess(flips, 5)
-        _, flips = self._step(0.03)
-        self.assertGreaterEqual(flips, 5)
+    def test_yaw_config_and_high_gain_stable(self):
+        """yaw 速度环的高频反馈是电机转速，和出力在 33 Hz 弹性的同一侧，增益加大也不振（只用 IMU 角速度时 0.06 就振）。
+        仿真车的反馈没有延时，真车能加到多大要上车试"""
+        for kp in (params.config_values()[0x0104], 0.06):
+            overshoot, flips = self._step(kp)
+            self.assertLess(overshoot, 2.0)
+            self.assertLess(flips, 5)
 
     def test_transport_end_to_end(self):
         waves, events = [], []
@@ -526,8 +564,32 @@ class TestSim(unittest.TestCase):
         status = link.snapshot()
         self.assertTrue(status["car_alive"])
         self.assertTrue(status["tuner_ok"])
-        self.assertGreater(status["wave_hz"], 400)          # 500 Hz，丢 0.5%
+        self.assertGreater(status["wave_hz"], 800 / SimCar.WAVE_PERIOD)     # 丢 0.5%
         self.assertLess(status["wave_loss"], 5.0)
+
+
+class TestGuard(unittest.TestCase):
+    @staticmethod
+    def _feed(rate, amps):
+        """指令和目标不动，4 ms 一个点喂 1.2 s，限幅 3 A；返回（第几毫秒急停，理由），没急停是 None"""
+        guard = Guard()
+        for ms in range(0, 1200, 4):
+            why = guard.feed(ms, 0, [0.0, 0.0, 0.0, 0.0, rate(ms / 1000), amps, 0.0, 0.0], 3.0)
+            if why:
+                return ms, why
+        return None
+
+    def test_oscillation(self):
+        ms, why = self._feed(lambda t: 30 * math.sin(2 * math.pi * 33 * t), 0.5)
+        self.assertIn("换向", why)
+        self.assertLess(ms, 200)
+
+    def test_current_limit(self):
+        self.assertIn("限幅", self._feed(lambda t: 0.0, 3.0)[1])
+
+    def test_quiet(self):
+        self.assertIsNone(self._feed(lambda t: 15 * math.sin(2 * math.pi * 33 * t), 1.0))    # 没超过 20°/s
+        self.assertIsNone(self._feed(lambda t: 200.0, 1.0))                                  # 一直往一个方向转
 
 
 def ws_connect(port):
@@ -609,11 +671,11 @@ class TestServer(unittest.TestCase):
 
         send(t="mode", mode=P.MODE_IMU)
         self.assertTrue(self.until("ack", what="mode")["ok"])
-        # 增益加到会振：振荡保护自己急停，并说出是刚改的哪个参数
-        send(t="param", id=0x0104, value=0.05)
-        self.until("param", id=0x0104, state="ok")
+        # 限幅压到摩擦以下，云台推不动、电流一直顶在限幅上：振荡保护自己急停，并说出是刚改的哪个参数
+        send(t="param", id=0x0301, value=0.3)
+        self.until("param", id=0x0301, state="ok")
         send(t="excite", axis=0, kind=P.EXCITE_STEP, amp=10, freq=0, dur=3000)
-        self.assertEqual(self.until("guard")["change"]["id"], 0x0104)
+        self.assertEqual(self.until("guard")["change"]["id"], 0x0301)
         state = self.until("state", estop=True)
         self.assertEqual(state["mode"], P.MODE_RELAX)
 
@@ -634,6 +696,9 @@ class TestServer(unittest.TestCase):
         self.assertTrue(self.until("ack", what="mode")["ok"])
         car = self.hub.link.t.car
         self.assertEqual(car.gimbal_mode, P.MODE_IMU)
+        ws_send(self.s, {"t": "spin", "on": True})
+        self.until("state", spin=True)
+        self.assertTrue(car.spinning)
 
         other = ws_connect(self.srv.server_address[1])      # 还有别的页面开着：不动
         self.addCleanup(other.close)
@@ -644,7 +709,7 @@ class TestServer(unittest.TestCase):
         self.assertEqual(car.gimbal_mode, P.MODE_IMU)
 
         other.close()
-        self.assertTrue(wait_until(lambda: car.gimbal_mode == P.MODE_RELAX, 1.0))
+        self.assertTrue(wait_until(lambda: car.gimbal_mode == P.MODE_RELAX and not car.spinning, 1.0))
         self.assertIsNotNone(self.hub.link)                 # 连接还在，刷新完接着用
 
 

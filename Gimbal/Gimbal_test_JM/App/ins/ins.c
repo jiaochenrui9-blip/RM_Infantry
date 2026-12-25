@@ -280,3 +280,8 @@ void INS_GetFeedback(InsFeedback_t *feedback)
         *feedback = ins_feedback;
     }
 }
+
+float INS_GetTemp(void)
+{
+    return ins_bmi088_temp_pid.actual;
+}

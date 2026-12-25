@@ -175,8 +175,9 @@ PARAMS: List[Param] = [
 
 PARAMS_BY_ID: Dict[int, Param] = {p.pid: p for p in PARAMS}
 
-# 波形组：车端按组回传 8 个通道，顺序照下表（组 0、1 和 gimbal.h 的 Gimbal_GetWave 一致；其余几组车上还没接）。
-# 通道 0 是指令、通道 1 是实际值。单位相同的通道在示波器里画在同一栏。
+# 波形组：车端按组回传 8 个通道，顺序照下表（组 0、1 和 gimbal.h 的 Gimbal_GetWave 一致，组 4 和 tuner.c 的
+# Tuner_GetImuWave 一致；底盘、发射车上还没接）。能发激励的组通道 0 是指令、通道 1 是实际值。
+# 单位相同的通道在示波器里画在同一栏。
 WAVE_GROUPS: List[dict] = [
     {"id": 0, "name": "云台 Yaw", "ch": [
         ["指令角", "deg"], ["实际角", "deg"], ["斜坡目标角", "deg"], ["目标角速度", "dps"],
@@ -190,9 +191,9 @@ WAVE_GROUPS: List[dict] = [
     {"id": 3, "name": "发射", "ch": [
         ["摩擦目标", "rpm"], ["摩擦轮 1", "rpm"], ["摩擦轮 2", "rpm"], ["拨弹目标", "rpm"],
         ["拨弹转速", "rpm"], ["拨弹电流", "raw"], ["摩擦 1 电流", "raw"], ["卡弹状态", ""]]},
-    {"id": 4, "name": "IMU 恒温", "ch": [
-        ["目标温度", "℃"], ["当前温度", "℃"], ["加热占空比", "%"], ["Yaw", "deg"],
-        ["Pitch", "deg"], ["Roll", "deg"], ["Gyro Z", "dps"], ["Gyro Y", "dps"]]},
+    {"id": 4, "name": "IMU", "ch": [
+        ["IMU yaw", "deg"], ["编码器 yaw", "deg"], ["车头朝向", "deg"], ["IMU pitch", "deg"],
+        ["编码器 pitch", "deg"], ["yaw 角速度", "dps"], ["pitch 角速度", "dps"], ["温度", "℃"]]},
 ]
 
 # 激励对象：发激励时切到对应波形组；cmd / act / ramp / cur 是分析响应用的通道号，

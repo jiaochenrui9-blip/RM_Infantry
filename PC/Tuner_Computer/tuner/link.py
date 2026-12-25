@@ -33,7 +33,9 @@ REJECT_TEXT = {
     ("excite", P.STATUS_UNKNOWN_ID): "车端没有这个激励对象",
     ("excite", P.STATUS_READONLY): "云台还没使能，先点顶栏的「编码器」或「IMU」",
     ("excite", P.STATUS_OUT_OF_RANGE): "会走出软限位，或者幅值、频率、时长超范围",
-    ("wave", P.STATUS_UNKNOWN_ID): "车端没有这一组波形，现在只有云台 Yaw、Pitch 两组",
+    ("spin", P.STATUS_READONLY): "要先用「IMU」使能云台",
+    ("spin", P.STATUS_ERROR): "C 板的固件太旧，没有这个开关，要重新烧",
+    ("wave", P.STATUS_UNKNOWN_ID): "车端没有这一组波形：底盘、发射还没接；IMU 没有的话是 C 板的固件太旧",
 }
 
 
@@ -134,6 +136,7 @@ class Link:
         self.param_ids = tuple(param_ids)
         self.group = group
         self.mode = P.MODE_RELAX            # 云台使能，车端确认过的
+        self.spin = False                   # 小陀螺，车端确认过的。云台换模式、退回无力时车端自己停
         self.estopped = False               # 急停锁着，车端报的
         self.parser = P.StreamParser()
         self.closed = False
@@ -202,7 +205,12 @@ class Link:
                        dict(info, what=what, req=req))
 
     def set_mode(self, mode: int, req=None, auto: bool = False) -> None:
+        with self._lock:        # 还在重发的小陀螺不要了，免得换完模式又转起来
+            self._pending.pop(("sys", P.SYS_CHASSIS_SPIN), None)
         self.sys_ctrl(P.SYS_GIMBAL_MODE, mode, "mode", req, mode=mode, auto=auto)
+
+    def set_spin(self, on: bool, auto: bool = False) -> None:
+        self.sys_ctrl(P.SYS_CHASSIS_SPIN, int(on), "spin", on=on, auto=auto)
 
     def excite(self, axis: int, kind: int, amp: float, freq: float, dur_ms: int, req=None) -> None:
         self._reliable(("excite",), P.CMD_STEP_TEST, P.STEP_TEST.pack(axis, kind, amp, freq, int(dur_ms)),
@@ -215,9 +223,10 @@ class Link:
         self.sys_ctrl(P.SYS_WAVE_START, group, "wave", auto=auto)
 
     def estop(self, release: bool = False) -> None:
-        if not release:         # 还在重发的使能、激励不要了，免得解除急停以后又生效
+        if not release:         # 还在重发的使能、小陀螺、激励不要了，免得解除急停以后又生效
             with self._lock:
                 self._pending.pop(("sys", P.SYS_GIMBAL_MODE), None)
+                self._pending.pop(("sys", P.SYS_CHASSIS_SPIN), None)
                 self._pending.pop(("excite",), None)
         active = P.ESTOP_RELEASE if release else P.ESTOP_ENTER
         self._reliable(("estop",), P.CMD_ESTOP, P.ESTOP.pack(active, P.ESTOP_REASON_MANUAL),
@@ -344,7 +353,10 @@ class Link:
             elif what in ("estop", "estop_release"):
                 self._set_estopped(what == "estop")
             elif what == "mode" and self.mode != info["mode"]:
-                self.mode = info["mode"]
+                self.mode, self.spin = info["mode"], False
+                self.on_event({"t": "car"})
+            elif what == "spin" and self.spin != info["on"]:
+                self.spin = info["on"]
                 self.on_event({"t": "car"})
         elif what == "wave":
             self._group_refused = True
@@ -362,7 +374,7 @@ class Link:
             return
         self.estopped = on
         if on:
-            self.mode = P.MODE_RELAX
+            self.mode, self.spin = P.MODE_RELAX, False
         self.on_event({"t": "car"})
 
     def _on_car_heartbeat(self, now: float, ts: int, state: int) -> None:
@@ -374,7 +386,7 @@ class Link:
         self._car_state = state
         # 车端按收到的先后回：使能的 ACK 之后到的心跳，state 一定是使能以后的，不会拿旧的误判
         if state == P.STATE_RELAX and self.mode != P.MODE_RELAX:
-            self.mode = P.MODE_RELAX
+            self.mode, self.spin = P.MODE_RELAX, False
             self.on_event({"t": "car", "text": "云台自己退回无力了：电机掉线、IMU 失效、心跳断过 0.5 s、主控复位，"
                                                "或者 RM-Link 在发控制帧"})
         elif state == P.STATE_NORMAL and self.mode == P.MODE_RELAX and not asking:
@@ -458,6 +470,8 @@ class Link:
                 self.on_event({"t": "param", "id": info["id"], "value": None, "state": "fail", "reason": reason})
             elif not info.get("auto"):
                 self.on_event(dict(info, t="ack", ok=False, reason=reason))
+            if info["what"] == "spin" and info["on"]:       # 也可能是应答丢了、车上已经在转：让它停
+                self.set_spin(False, auto=True)
 
     def snapshot(self, now: Optional[float] = None) -> dict:
         now = time.monotonic() if now is None else now

@@ -30,7 +30,7 @@ const HINTS = {
 
 const S = {
   meta: null, ws: null,
-  connected: false, estop: false, mode: 0, waveErr: "",
+  connected: false, estop: false, mode: 0, spin: false, waveErr: "",
   rows: new Map(), tab: store.get("tab", "yaw"),
   group: store.get("group", 0), axis: store.get("axis", 0), kind: store.get("kind", 1),
   link: null, test: null, lastTest: null, sweep: [], req: 1, logs: [], chips: [],
@@ -553,6 +553,8 @@ function onAck(m) {
     exStatus(m.ok ? "已停止" : `停止没确认：${m.reason}`, !m.ok);
   } else if (m.what === "mode") {
     if (!m.ok) notice(m.mode ? "云台没使能" : "没切到无力，按 Esc 急停", m.reason);
+  } else if (m.what === "spin") {
+    if (!m.ok) notice(m.on ? "小陀螺没转起来" : "小陀螺没停下来，按 Esc 急停", m.reason);
   } else if (m.what === "reset_default") {
     if (m.ok) log("info", "车端已恢复默认值");
     else notice("恢复默认没成功", m.reason);
@@ -680,6 +682,10 @@ function onState(m) {
   $("guard").checked = m.guard;
   markSeg($("mode"), m.mode);
   for (const b of $("mode").children) b.disabled = !m.connected;
+  if (m.spin !== S.spin && scope.nowTs() !== null) scope.addMarker(scope.nowTs(), m.spin ? "小陀螺" : "小陀螺停");
+  S.spin = m.spin;
+  $("spin").disabled = m.mode !== 2;
+  $("spin").classList.toggle("on", m.spin);
   const c = $("connect");
   c.textContent = m.connected ? "断开" : "连接";
   c.classList.toggle("on", m.connected);
@@ -830,6 +836,7 @@ function estopNow() {
   log("warn", "已发急停");
 }
 
+$("spin").onclick = () => send({ t: "spin", on: !S.spin });
 $("estop").onclick = () => {
   if (S.estop) send({ t: "estop", release: true });      // 解除以后还是无力，要重新使能，所以不用再确认
   else estopNow();

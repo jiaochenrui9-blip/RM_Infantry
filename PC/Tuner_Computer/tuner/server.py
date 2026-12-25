@@ -204,8 +204,8 @@ class Hub:
     def _state(self) -> dict:
         link = self.link
         return {"t": "state", "connected": link is not None, "port": self.port, "sim": bool(link and link.t.is_sim),
-                "mode": link.mode if link else P.MODE_RELAX, "estop": bool(link and link.estopped),
-                "guard": self.guard.on}
+                "mode": link.mode if link else P.MODE_RELAX, "spin": bool(link and link.spin),
+                "estop": bool(link and link.estopped), "guard": self.guard.on}
 
     # ---------------------------------------------------------------- 链路回调（链路线程里调用）
 
@@ -217,7 +217,7 @@ class Hub:
         t = ev["t"]
         if t == "param" and (ev["value"] is not None or ev["state"] == "missing"):
             self.car[ev["id"]] = ev["value"]
-        elif t == "car":            # 使能或急停变了
+        elif t == "car":            # 使能、小陀螺或急停变了
             self.guard.armed = True
             self.guard.reset()
             self.broadcast(self._state())
@@ -344,6 +344,8 @@ class Hub:
                 link.get_all()
             elif t == "mode":
                 link.set_mode(int(m["mode"]))
+            elif t == "spin":
+                link.set_spin(bool(m["on"]))
             elif t == "reset_default":
                 link.sys_ctrl(P.SYS_RESET_DEFAULT, 0, "reset_default", m.get("req"))
             elif t == "wave":

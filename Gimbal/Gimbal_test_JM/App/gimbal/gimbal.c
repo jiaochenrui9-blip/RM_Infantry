@@ -33,6 +33,7 @@ typedef struct
 /* 调试器里 watch 这几个变量 */
 static GimbalAxis_t gimbal_yaw;
 static GimbalAxis_t gimbal_pitch;
+static float gimbal_chassis_rate_dps;      /* 底盘自转的角速度，低通过的；只在模式 2 里更新（Gimbal_YawRateFeedback） */
 static GimbalCmd_t gimbal_cmd;
 static InsFeedback_t gimbal_imu;    /* Gimbal_SetImu 拷进来的 IMU 数据；初值全 0，即 valid = 0 */
 static GimbalMode_e gimbal_mode;
@@ -50,6 +51,17 @@ static float gimbal_yaw_friction_band_dps = GIMBAL_YAW_FRICTION_BAND_DPS;
 static float gimbal_pitch_gravity_ff = GIMBAL_PITCH_GRAVITY_FF;
 static float gimbal_pitch_friction_ff = GIMBAL_PITCH_FRICTION_FF;
 static float gimbal_pitch_friction_band_dps = GIMBAL_PITCH_FRICTION_BAND_DPS;
+
+/* 模式 2 下 yaw 速度环的反馈（对地角速度，°/s）：电机转速 + 底盘自转。
+   底盘自转 = IMU 角速度 − 电机转速，过一阶低通：慢的部分跟 IMU，快的部分跟电机转速。
+   电机测速和出力在 33 Hz 弹性的同一侧，快的部分用它，速度环增益能比直接用 IMU 角速度时加得大。
+   每 1 ms 调一次，k = 1 ms / 时间常数。 */
+static float Gimbal_YawRateFeedback(void)
+{
+    gimbal_chassis_rate_dps = Math_LowPass(gimbal_chassis_rate_dps, gimbal_imu.yaw_rate_dps - gimbal_yaw.rate_dps,
+                                           1.0f / GIMBAL_YAW_CHASSIS_TAU_MS);
+    return gimbal_yaw.rate_dps + gimbal_chassis_rate_dps;
+}
 
 static HAL_StatusTypeDef Gimbal_AxisInit(GimbalAxis_t *axis, JM_Manager_t *bus,
                                          uint8_t can_id, int8_t direction, float zero_rad,
@@ -80,7 +92,7 @@ static void Gimbal_AxisRead(GimbalAxis_t *axis)
 }
 
 /* 一个轴的控制：目标限位 → 梯形斜坡 → 串级 PID（带速度、加速度前馈），返回电流。
-   fb_deg、fb_dps 是本模式的反馈：编码器角和电机转速，IMU 模式下的 yaw 传 IMU 的对地角和角速度。
+   fb_deg、fb_dps 是本模式的反馈：编码器角和电机转速，IMU 模式下的 yaw 传 IMU 的对地角和 Gimbal_YawRateFeedback()。
    机械限位是相对底盘的，所以目标先换到编码器系里限位、走斜坡，再换回本模式的坐标系。 */
 static float Gimbal_AxisControl(GimbalAxis_t *axis, float cmd_deg, float fb_deg, float fb_dps)
 {
@@ -189,6 +201,8 @@ static void Gimbal_UpdateMode(uint8_t online)
         if (mode == GIMBAL_MODE_IMU)
         {
             gimbal_yaw.target_deg = gimbal_imu.yaw_deg;
+            /* 低通从现在的差值开始：小陀螺里退出、底盘停了再进来，留着上次的值云台会猛甩一下 */
+            gimbal_chassis_rate_dps = gimbal_imu.yaw_rate_dps - gimbal_yaw.rate_dps;
             gimbal_pitch.target_deg = gimbal_pitch.angle_deg;
         }
         else
@@ -279,7 +293,7 @@ void Gimbal_Update(uint32_t now_tick)
                      (JM_IsOnline(&gimbal_pitch.motor, now_tick, GIMBAL_OFFLINE_TIMEOUT_MS) != 0U)) ? 1U : 0U;
     Gimbal_UpdateMode(gimbal_online);
 
-    /* 编码器模式两轴都用编码器；IMU 模式 yaw 用 IMU 对地角和角速度（扛底盘转弯/小陀螺），
+    /* 编码器模式两轴都用编码器；IMU 模式 yaw 的角度环用 IMU 对地角、速度环用 Gimbal_YawRateFeedback（扛底盘转弯/小陀螺），
        pitch 仍用编码器角和电机转速（同位闭环，避开 15 Hz 传动弹性且 3v3 平地无坡）。 */
     if (gimbal_mode == GIMBAL_MODE_ENCODER)
     {
@@ -291,7 +305,7 @@ void Gimbal_Update(uint32_t now_tick)
     else if (gimbal_mode == GIMBAL_MODE_IMU)
     {
         yaw_current = Gimbal_AxisControl(&gimbal_yaw, gimbal_cmd.yaw_deg,
-                                         gimbal_imu.yaw_deg, gimbal_imu.yaw_rate_dps);
+                                         gimbal_imu.yaw_deg, Gimbal_YawRateFeedback());
         pitch_current = Gimbal_AxisControl(&gimbal_pitch, gimbal_cmd.pitch_deg,
                                            gimbal_pitch.angle_deg, gimbal_pitch.rate_dps);
     }

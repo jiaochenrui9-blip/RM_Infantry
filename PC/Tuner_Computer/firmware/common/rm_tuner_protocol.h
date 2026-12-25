@@ -43,7 +43,7 @@ enum
     RMT_CMD_PARAM_VALUE = 0x0403U,  /* Car -> PC：上报单个参数值 */
     RMT_CMD_WAVE_DATA   = 0x0404U,  /* Car -> PC：多通道实时波形，一帧一个采样 */
     RMT_CMD_STEP_TEST   = 0x0405U,  /* PC -> Car：阶跃 / 正弦激励测试指令 */
-    RMT_CMD_SYS_CTRL    = 0x0406U,  /* PC -> Car：系统控制（波形开关/恢复默认/云台使能） */
+    RMT_CMD_SYS_CTRL    = 0x0406U,  /* PC -> Car：系统控制（波形开关/恢复默认/云台使能/小陀螺） */
     RMT_CMD_ACK         = 0x0407U,  /* Car -> PC：通用应答 */
     RMT_CMD_WAVE_BATCH  = 0x0408U   /* Car -> PC：多通道实时波形，一帧几个采样 */
 };
@@ -68,7 +68,8 @@ enum
     RMT_SYS_RESET_DEFAULT  = 2U,    /* 恢复默认参数 */
     RMT_SYS_SAVE_FLASH     = 3U,    /* 保存参数到 Flash（若车端支持） */
     /* 4 作废，急停用 RMT_CMD_ESTOP */
-    RMT_SYS_GIMBAL_MODE    = 5U     /* 调参时云台的使能，arg：0 无力，1 编码器模式，2 IMU 模式 */
+    RMT_SYS_GIMBAL_MODE    = 5U,    /* 调参时云台的使能，arg：0 无力，1 编码器模式，2 IMU 模式 */
+    RMT_SYS_CHASSIS_SPIN   = 6U     /* 调参时的小陀螺，arg：0 停，1 转；云台用 IMU 模式使能着才能转 */
 };
 
 /* 激励波形类型（RMT_CMD_STEP_TEST） */

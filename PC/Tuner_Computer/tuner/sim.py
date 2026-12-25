@@ -4,11 +4,12 @@
 上位机走的代码路径和连真车时完全相同。
 
 C 板照 Gimbal_test_JM 的固件写：PID 照 Shared/Algorithm/PID.c，云台照 App/gimbal/gimbal.c，
-使能、读写参数、激励、波形照 App/tuner/tuner.c，心跳和状态帧照 App/robot_cmd/robot_cmd.c
+使能、小陀螺、读写参数、激励、波形照 App/tuner/tuner.c，心跳和状态帧照 App/robot_cmd/robot_cmd.c
 （tests/test_firmware.py 把同样的帧发给两边，对过回应）。
 被控对象是粗估的：两个轴都是“电机侧 — 弹性传动 — 炮头侧”两个惯量加静、动摩擦，pitch 再加重力和机械限位。
-pitch 的重力、摩擦、惯量、15 Hz 弹性是车上测的；yaw 的数是凑的，凑到 config 里的增益稳、
-速度环 Kp 加大五成左右开始振。所以趋势像真车，数值不代表真车，只用来演示和测链路。
+pitch 的重力、摩擦、惯量、15 Hz 弹性是车上测的；yaw 的惯量、33 Hz 弹性、摩擦是拿车上的大阶跃波形拟合的
+（总惯量 0.034 kg·m²，云台上装着树莓派和充电宝），
+弹性的阻尼照实车转动中 33 Hz 晃动衰减的快慢取。趋势像真车，数值不代表真车，只用来演示和测链路。
 """
 
 import math
@@ -29,7 +30,11 @@ D2R = math.pi / 180.0
 R2D = 180.0 / math.pi
 RATE_LSB = 0.1 * R2D        # 电机反馈的转速一格 0.1 rad/s
 ANGLE_LSB = 1e-4 * R2D      # 角度一格 0.0001 rad
-HEADING_DEG = -20.0         # 车头的对地角：上电时枪口偏在车头左边 20°，IMU 以那一刻的朝向为 0
+HEADING_DEG = -20.0         # 上电时车头的对地角：枪口偏在车头左边 20°，IMU 以那一刻枪口的朝向为 0
+SPIN_DPS = 200.0            # 小陀螺，同 Chassis_JM 的 CHASSIS_SPIN_DPS、CHASSIS_WZ_ACCEL_DPS2
+SPIN_ACCEL_DPS2 = 720.0
+CHASSIS_TAU_MS = 10.0       # yaw 速度环反馈里底盘自转的低通时间常数，同 gimbal.c 的 Gimbal_YawRateFeedback
+IMU_GROUP = 4               # IMU 的波形组
 
 GIMBAL_PARAMS = [p for p in PARAMS if p.header == "gimbal_config.h"]    # C 板上能在线改的
 RELAX_ONLY = {p.pid for p in GIMBAL_PARAMS if p.lock == CALIB}          # 只许无力时改的：中值、软限位
@@ -131,12 +136,13 @@ class GimbalAxis:
 class TwoMass:
     """电机侧、炮头侧两个惯量，中间是弹簧 + 阻尼。角度 rad，角速度 rad/s，力矩 N·m；摩擦在电机侧，重力在炮头侧"""
 
-    def __init__(self, jm, jl, f_res, zeta, static, coulomb, gravity=0.0, q0_deg=0.0, stops_deg=None) -> None:
+    def __init__(self, jm, jl, f_res, zeta, static, coulomb, viscous=0.0, gravity=0.0, q0_deg=0.0,
+                 stops_deg=None) -> None:
         self.jm, self.jl = jm, jl
         j_eff = jm * jl / (jm + jl)
         self.k = (2.0 * math.pi * f_res) ** 2 * j_eff
         self.c = 2.0 * zeta * math.sqrt(self.k * j_eff)
-        self.static, self.coulomb, self.gravity = static, coulomb, gravity
+        self.static, self.coulomb, self.viscous, self.gravity = static, coulomb, viscous, gravity
         self.stops = (stops_deg[0] * D2R, stops_deg[1] * D2R) if stops_deg else None
         self.ql = q0_deg * D2R
         self.qm = self.ql + gravity * math.cos(self.ql) / self.k    # 弹簧刚好托住重力
@@ -146,7 +152,7 @@ class TwoMass:
         h = DT / sub
         for _ in range(sub):
             spring = self.k * (self.qm - self.ql) + self.c * (self.wm - self.wl)
-            drive = torque - spring
+            drive = torque - spring - self.viscous * self.wm
             if self.wm != 0.0 or abs(drive) > self.static:
                 w = self.wm + (drive - math.copysign(self.coulomb, self.wm or drive)) / self.jm * h
                 self.wm = w if w * self.wm >= 0.0 else 0.0      # 过零先粘住，下一小步再看推不推得动
@@ -157,13 +163,28 @@ class TwoMass:
                 self.ql, self.wl = _clamp(self.ql, *self.stops), 0.0
 
 
+class Chassis:
+    """底盘：小陀螺时原地转，别的时候停着。只管车头朝哪"""
+
+    def __init__(self) -> None:
+        self.heading = HEADING_DEG      # 车头的对地角，°
+        self.wz = 0.0                   # °/s
+
+    def step(self, spin: bool, yaw: TwoMass) -> None:
+        dwz = _clamp((SPIN_DPS if spin else 0.0) - self.wz, -SPIN_ACCEL_DPS2 * DT, SPIN_ACCEL_DPS2 * DT)
+        self.wz += dwz
+        self.heading = _wrap(self.heading + self.wz * DT)
+        yaw.wm -= dwz * D2R             # yaw 的角是相对底盘算的：云台有惯性，不跟着底盘加速
+        yaw.wl -= dwz * D2R
+
+
 class SimCar:
     """C 板加云台，1 ms 一个周期。由 SimTransport 在自己的线程里驱动"""
 
     PC_TIMEOUT_MS = 500
     STATUS_PERIOD_MS = 50
     REPORT_PERIOD = 5
-    WAVE_PERIOD = 2
+    WAVE_PERIOD = 4
     WAVE_SAMPLES = 5
 
     def __init__(self) -> None:
@@ -177,6 +198,8 @@ class SimCar:
         self.mode = P.MODE_RELAX                    # 上位机使能的模式（tuner.c）
         self.gimbal_mode = P.MODE_RELAX             # 云台实际在的模式（gimbal.c），比上面晚半拍
         self.hold = [0.0, 0.0]                      # 停住的角，激励加在它上面
+        self.spin = False                           # 小陀螺开着
+        self.spinning = False                       # 给底盘的指令是 SPIN
         self.excite: Optional[dict] = None
         self.wave_group: Optional[int] = None
         self.report: Optional[List[int]] = None     # 读全部：还没发的 ID
@@ -187,10 +210,12 @@ class SimCar:
         self._status_ms = 0
 
         self.axes = (GimbalAxis(0x0100, -1), GimbalAxis(0x0200, 1))
-        self.plants = (TwoMass(jm=0.004, jl=0.012, f_res=11.0, zeta=0.25, static=0.10 * KT, coulomb=0.08 * KT,
-                               q0_deg=-HEADING_DEG),
+        self.plants = (TwoMass(jm=0.0109, jl=0.0231, f_res=33.0, zeta=0.10, static=0.52 * KT, coulomb=0.49 * KT,
+                               viscous=0.0016 * KT * R2D, q0_deg=-HEADING_DEG),
                        TwoMass(jm=0.003, jl=0.006, f_res=15.0, zeta=0.03, static=0.47 * KT, coulomb=0.33 * KT,
                                gravity=0.43 * KT, q0_deg=-5.0, stops_deg=(-17.0, 5.7)))
+        self.chassis = Chassis()
+        self.temp = config[0x0601] or 0.0           # IMU 一直在目标温度上
         self._apply_gains()
 
     # ---------------------------------------------------------------- 一个周期
@@ -198,11 +223,14 @@ class SimCar:
     def step(self, frames=()) -> None:
         """顺序和 robot.c 一样：IMU 先读，编码器到云台那一步才读"""
         self.ms += 1
+        yaw, pitch = self.plants
+        self.chassis.step(self.spinning, yaw)
         for plant, axis in zip(self.plants, self.axes):     # 电机按上个周期的电流动
             plant.step(axis.current * KT)
-        yaw = self.plants[0]
-        self.imu_yaw = _wrap(yaw.ql * R2D + HEADING_DEG + random.gauss(0.0, 0.003))
-        self.imu_yaw_rate = yaw.wl * R2D + random.gauss(0.0, 0.05)
+        self.imu_yaw = _wrap(yaw.ql * R2D + self.chassis.heading + random.gauss(0.0, 0.003))
+        self.imu_yaw_rate = yaw.wl * R2D + self.chassis.wz + random.gauss(0.0, 0.05)
+        self.imu_pitch = pitch.ql * R2D + random.gauss(0.0, 0.003)
+        self.imu_pitch_rate = pitch.wl * R2D + random.gauss(0.0, 0.05)
         self._robot_cmd(frames)
         self._tuner(frames)
         self._gimbal()
@@ -268,6 +296,8 @@ class SimCar:
 
         if self.mode == P.MODE_RELAX:
             self.excite = None
+            self.spin = False
+        self.spinning = self.spin and self.gimbal_mode == P.MODE_IMU
         for i, axis in enumerate(self.axes):
             axis.cmd = self.hold[i]
         if self.excite is not None:
@@ -292,7 +322,7 @@ class SimCar:
         if action == P.SYS_WAVE_STOP:
             self.wave_group = None
         elif action == P.SYS_WAVE_START:
-            if arg >= len(self.axes):
+            if arg >= len(self.axes) and arg != IMU_GROUP:
                 return P.STATUS_UNKNOWN_ID
             self.wave_group, self._wave = arg, []
         elif action == P.SYS_RESET_DEFAULT:
@@ -302,6 +332,12 @@ class SimCar:
             self._apply_gains()
         elif action == P.SYS_GIMBAL_MODE:
             return self.set_mode(arg)
+        elif action == P.SYS_CHASSIS_SPIN:
+            if arg > 1:
+                return P.STATUS_OUT_OF_RANGE
+            if arg and self.mode != P.MODE_IMU:
+                return P.STATUS_READONLY
+            self.spin = bool(arg)
         else:
             return P.STATUS_ERROR
         return P.STATUS_OK
@@ -322,6 +358,7 @@ class SimCar:
             return P.STATUS_READONLY
         self.mode = mode
         self.excite = None
+        self.spin = False
         if mode != P.MODE_RELAX:
             self.hold = [_clamp(a.enc, *self._limits(i)) for i, a in enumerate(self.axes)]
             self.hold[0] = _wrap(self.hold[0] + self._yaw_offset())
@@ -359,12 +396,18 @@ class SimCar:
             return e["amp"] if phase < 0.5 else -e["amp"]
         return e["amp"] * math.sin(2.0 * math.pi * phase)
 
+    def _imu_wave(self) -> List[float]:
+        yaw, pitch = self.axes
+        return [self.imu_yaw, yaw.enc, _wrap(self.imu_yaw - yaw.enc), self.imu_pitch, pitch.enc,
+                self.imu_yaw_rate, self.imu_pitch_rate, self.temp]
+
     def _send_wave(self) -> None:
         if self.wave_group is None or self.ms % self.WAVE_PERIOD:
             return
         if not self._wave:
             self._wave_ms = self.ms
-        self._wave.append(self.axes[self.wave_group].wave(self.gimbal_mode == P.MODE_RELAX))
+        self._wave.append(self._imu_wave() if self.wave_group == IMU_GROUP
+                          else self.axes[self.wave_group].wave(self.gimbal_mode == P.MODE_RELAX))
         if len(self._wave) >= self.WAVE_SAMPLES:
             self._send(P.CMD_WAVE_BATCH, P.encode_wave_batch(self._wave_ms, self.wave_group, self.WAVE_PERIOD, self._wave))
             self._wave = []
@@ -388,11 +431,15 @@ class SimCar:
                 if self.gimbal_mode == P.MODE_RELAX:
                     a.speed_pid.reset()
                 a.target, a.ramp = angle, 0.0
+            self.chassis_lp = self.imu_yaw_rate - yaw.rate
             self.gimbal_mode = self.mode
         if self.mode == P.MODE_RELAX:
             yaw.current = pitch.current = 0.0
             return
-        fb = (self.imu_yaw, self.imu_yaw_rate) if self.mode == P.MODE_IMU else (yaw.enc, yaw.rate)
+        fb = (yaw.enc, yaw.rate)
+        if self.mode == P.MODE_IMU:         # 低频跟 IMU，高频跟电机转速
+            self.chassis_lp += (self.imu_yaw_rate - yaw.rate - self.chassis_lp) / CHASSIS_TAU_MS
+            fb = (self.imu_yaw, yaw.rate + self.chassis_lp)
         yaw_a = yaw.control(p, *self._limits(0), p[0x0107], *fb)
         yaw_a += p[0x0108] * _clamp(yaw.rate / p[0x010A], -1.0, 1.0) + p[0x0109] * yaw.rate
         pitch_a = pitch.control(p, *self._limits(1), p[0x0208], pitch.enc, pitch.rate)

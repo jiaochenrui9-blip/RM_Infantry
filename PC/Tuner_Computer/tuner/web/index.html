@@ -36,8 +36,9 @@
       <span class="stat" id="st-loss-wrap"><small>丢帧</small><b id="st-loss">—</b></span>
     </div>
     <div class="grow"></div>
-    <div class="arm" title="调参时云台的使能。编码器：目标角相对底盘；IMU：yaw 对地，pitch 还是编码器。&#10;使能后停在当前角上，激励加在这个角上；底盘、发射一直无力。&#10;急停、关窗口或刷新页面、心跳断 0.5 s、电机掉线、IMU 失效、RM-Link 来了控制帧，都会退回无力，要重新点。">
+    <div class="arm" title="调参时云台的使能。编码器：目标角相对底盘；IMU：yaw 对地，pitch 还是编码器。&#10;使能后停在当前角上，激励加在这个角上；底盘开了小陀螺才转，发射一直无力。&#10;急停、关窗口或刷新页面、心跳断 0.5 s、电机掉线、IMU 失效、RM-Link 来了控制帧，都会退回无力，要重新点。">
       <span>云台</span><div class="seg" id="mode"></div>
+      <button class="btn" id="spin" disabled title="底盘原地转，云台用「IMU」使能以后才能开，再点一下停。云台一退出使能底盘就停，重新使能也不接着转。&#10;转速写在底盘板里。车放地上、周围留空、线都拔掉再点；波形选云台 Yaw，振荡保护才看得到。">小陀螺</button>
     </div>
     <label class="switch" title="斜坡走完 100 ms 后，300 ms 里 60% 以上时间电流顶限幅，或 800 ms 里转速换向 5 次以上，自动急停（只看云台）">
       <input type="checkbox" id="guard" checked><span class="track-sw"></span><span>振荡保护</span>

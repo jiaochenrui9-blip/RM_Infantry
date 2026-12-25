@@ -32,5 +32,7 @@ uint32_t INS_GetSampleUs(void);
    上电 INS_HEAT_TIMEOUT_MS 后还没到温（比如没接 24 V），就不管温度，只要求不动。标定完这两样都不再看。 */
 void INS_Update(uint32_t now_tick);
 void INS_GetFeedback(InsFeedback_t *feedback);
+/* BMI088 的温度（℃），每 100 ms 更新一次。调参波形用。 */
+float INS_GetTemp(void);
 
 #endif /* INS_H */
