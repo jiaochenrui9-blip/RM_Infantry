@@ -39,7 +39,7 @@ RM_Infantry/
 ├── Device_Test/                ← 单个器件的上板测试
 │   ├── RS05_test/              ← RS05 单电机测试（2026-11-09）：C 板 CAN1 只接一个 RS05，OpenOCD 读写，见其 notes.md
 │   ├── JM_test/                ← JM 单电机测试（2026-12-13）：C 板 CAN1 只接一个 YHorizon-JM（原生协议），OpenOCD 读写，见其 notes.md
-│   └── Power/                  ← F103 + INA228 功率计和单 M3508 速度测试，见其 README、notes.md
+│   └── Power/                  ← F103 + INA228 功率计，挂底盘 CAN1 旁听、发 0x0F0，见其 README、notes.md
 ├── Sim/                        ← 电脑上跑的主机仿真（编真代码 + 模型）
 │   ├── HostTest/               ← 云台（GM6020 版）：改了云台代码就跑一遍（见其 README）
 │   ├── HostTest_RS05/          ← RS05 版：场景和 HostTest 共用，电机模型换成 RS05
@@ -96,6 +96,7 @@ RM_Infantry/
 | CAN1（代码默认，待按接线确认） | GM6020 pitch | 2 | 0x206 | 0x1FE / 1 | 云台工程已用 |
 | CAN2（C 板版 Chassis_test 的默认）；F405_Project 是 CAN1（2026-11-11 按整车接线改好，见表下第一条） | M3508 ×4（底盘） | 1~4（1 前右、2 后右、3 后左、4 前左，2026-11-11 用户标的） | 0x201~0x204 | 0x200 / 0~3 | 底盘工程已用（2026-11-01） |
 | F405 CAN1（Chassis_JM；和 M3508 二选一，不能混接，见表下 JM 那条） | YHorizon-JM ×4（底盘，RS02 本体） | 节点 1~4（4 前左、1 前右、2 后右、3 后左，俯视从左上到左下顺时针，2026-12-20 改，和 M3508 电调 ID 排法一致） | 0x301~0x304（反馈）、0x381~0x384（状态） | 0x4C1~0x4C4（Iq）；0x201~0x204 管理帧（DISABLE、GET_FEEDBACK、GET_STATUS） | 代码写完、没上板（2026-12-13），见 Chassis_JM/notes.md |
+| F405 CAN1（和四个 JM 同一路） | INA228 功率计（`Device_Test/Power`，旁听） | — | `0x0F0`（功率计发，DLC 8 或 2） | 只收 `0x301~0x304`、`0x4C1~0x4C4` | 固件写好、没上板（2026-12-26）；挂上去前拆掉板上的 R6（120 Ω） |
 | 云台板 CAN1（Gimbal_F405_JM、Gimbal_test_JM；和 0x110 同一路，和底盘 JM 不在一路，节点号不冲突） | YHorizon-JM ×2（云台，RS02 本体，1.8 双编码器） | 节点 2 yaw、1 pitch（2026-12-19 改，原来 yaw 1、pitch 2） | 0x302 / 0x301（反馈）、0x382 / 0x381（状态） | 0x4C2 / 0x4C1（Iq）；0x202 / 0x201 管理帧 | 代码写完，还没闭环过；底盘以后收 yaw 反馈要收 0x302 |
 | 两块板之间那路（两块板都默认 CAN1；云台板上和云台电机同一路。整车接线是 C 板 CAN1 ↔ F405 CAN2（2026-11-11 定），云台板代码就是 CAN1，F405_Project 2026-11-11 已改成 CAN2（C 板版 Chassis_test 还是 CAN1），见表下第一条） | 板间指令：云台板 → 底盘板 | — | — | 0x110，DLC 8，100 Hz（2026-11-21 从 1 kHz 降下来，见最后一节） | 代码在 Shared/Link/chassis_link。底盘板接收已写（2026-11-01）；云台板发送 `ChassisLink_SendCmd` 已写（2026-11-03，用户写第一版、Claude 按审查改好），主机测试通过，两板联调待做 |
 
@@ -263,6 +264,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-12-23 | `Algorithm/Attitude.c/.h` 重写：振动时不用加速度计（角速度超过 10 °/s 或加速度的模离 1 g 超过 0.1 g，连续安静 0.2 s 才用），KP 2 → 0.5，去掉 Ki、磁力计那套（`Attitude_InitializeQuaternion`、对 `IST8310.h` 的引用）和没人读的字段，`Attitude_Update` 去掉 `mag` 参数，`ATTITUDE_DATA` 改成 `q[4]、pitch_deg、yaw_deg、quiet_s`。6 个工程的 ins 各改一行调用。CMake 里还编着 `IST8310.c`，F405 板的 I2C3 还得开着。原因和上车验证见 Gimbal_test_JM/notes.md | 6 个 ARM 工程 0 警告；电脑上参数调成和旧版一样时逐步一致，合成振动下新版姿态不再跑偏；Gimbal_test_JM 已烧，上车小陀螺 pitch 不再被拉偏，yaw 肉眼看没漂（没量）；其余工程没烧 |
 | 2026-12-25 | `Link/pc_link`：拆帧状态改成调用者给的 `PcLink_Parser_t`（`PcLink_RxByte(parser, byte)`），每条路一份，`pc_link_dma.c` 跟着改；新增 `Link/pc_link_usb.c/.h`（USB CDC 收发，接树莓派，见 `Wireless/Pi_Bridge/notes.md`）。只有 Gimbal_test_JM 编了 pc_link_usb | Gimbal_test_JM、Gimbal_F405_JM ARM Debug 0 警告；`test_firmware.py` 42 项、RM-Link 协议对照通过；Gimbal_test_JM 上板经树莓派通了（直连 60 s 丢 0 帧） |
 | 2026-12-25 | `Algorithm/user_math`：加一阶低通 `Math_LowPass` 和角度用的 `Math_LowPassDeg180`（差和结果都折到 ±180°）；原来两个函数没动。Gimbal_test_JM 的 yaw 速度环反馈和 `robot_cmd.c` 的两级平滑用它 | Gimbal_test_JM、Gimbal_F405_JM、Chassis_JM ARM Debug 0 警告；`test_firmware.py` 42 项通过；Gimbal_test_JM 已烧、上车量过，另外两个不用重烧 |
+| 2026-12-26 | 删 `BSP/i2c_bus.c/.h`：功率计重写后直接用 HAL 的寄存器读写，没有别的工程在用 | `Device_Test/Power` ARM Debug 0 警告；其他工程的 CMake 没有编它 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
 
@@ -1132,3 +1134,11 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
 - 本机这些目录都还在，`.git/info/exclude` 里忽略了，在里面改东西不会再进 git。别用 `git clean -x`，也别切到 `abef0c8` 或更早的提交再切回来：git 会用旧版覆盖这些忽略的文件，切回来时删掉。
 - 别处文档指向这些工程 notes 的地方（F405 板引脚表在 `Chassis_3508/notes.md`，IMU / 发射的说明在 `Gimbal_test_RS05/notes.md`，底盘上板步骤在 `Chassis_test/notes.md`）在 GitHub 上打不开了，本机照常能看。
 - `PC/Tuner_Computer` 底盘那组参数的默认值仍从 `Chassis_3508/App/chassis_config.h` 读，文件不在时这一组没有默认值（`Chassis_JM` 的单位不一样，不能直接换过去）。
+
+## 2026-12-26 功率计重写成底盘 CAN 旁听
+
+- 当前进度：`Device_Test/Power` 整个重写：量母线功率，听四个轮子的 Iq 指令和转速，按 INA228 的窗口（17.28 ms）取平均，发 `0x0F0`；不再控制 M3508。
+- 底盘电机要换，F405 转发和功率模型拟合等换完再做。新电机不是 JM 原生协议的话，功率计的解析要跟着改（`Device_Test/Power/notes.md`「下一步」）。
+- 已验证：ARM Debug 0 警告；电脑上拿原样的代码喂假帧、假寄存器值跑过。没上板。
+- 对外接口：`0x0F0` 帧格式见 `Device_Test/Power/App/meter_config.h`。F405 要在 CAN1 收 `0x0F0`、从 CAN2 原样转发（还没写）。
+- 注意事项：分流电阻实物是 2 mΩ（原理图标的 1 mΩ 是错的）；板上 R6 是焊死的 120 Ω 终端，挂底盘总线前要拆；VIN 上的 4.7 µF 只有 25 V，接 24 V 电池前要换。

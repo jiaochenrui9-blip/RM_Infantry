@@ -1,6 +1,6 @@
 # RM_Infantry
 
-RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板控制 YHorizon-JM 云台、F405 板控制四轮全向底盘。云台与 F405 底盘工程均已接入 BMI088 和 IMU 加热。云台 C 板的 USB 虚拟串口接树莓派，是上位机链路之一；底盘 F405 的 USB 输出波形。比赛发射机构卡弹时用位置环反转退弹，连续卡弹会锁定。另有 F103 功率计及单 M3508 测试工程。
+RoboMaster 步兵机器人 STM32 固件开发工程。当前整车采用 C 板控制 YHorizon-JM 云台、F405 板控制四轮全向底盘。云台与 F405 底盘工程均已接入 BMI088 和 IMU 加热。云台 C 板的 USB 虚拟串口接树莓派，是上位机链路之一；底盘 F405 的 USB 输出波形。比赛发射机构卡弹时用位置环反转退弹，连续卡弹会锁定。另有一块 F103 功率计，挂在底盘 CAN 上旁听，用来拟合底盘功率模型（固件写好，还没上板）。
 
 仓库只保留 YHorizon-JM 版的工程。非 JM 的云台、底盘、单电机工程和对应的电脑仿真不在最新版本里，下文提到它们的地方看历史提交 [`abef0c8`](https://github.com/jiaochenrui9-blip/RM_Infantry/tree/abef0c8)。
 
@@ -61,7 +61,7 @@ C 板 100 ms 收不到控制帧就让整车无力，所以看往返的最大值�
   - `JM_C_ELRS/`：C 板经 ELRS 接收机遥控四台 YHorizon-JM 的全向轮底盘，还没上板。
 - `Device_Test/`：单个器件的上板测试。
   - `JM_test/`、`JM_test_F405/`：C 板 / F405 板上只接一台 YHorizon-JM，经 OpenOCD 读写。
-  - `Power/`：STM32F103 + INA228 功率计及单 M3508 速度测试，接线和验证记录见 [Power 说明](Device_Test/Power/README.md)。
+  - `Power/`：STM32F103 + INA228 功率计，挂在底盘 CAN1 上旁听，发母线功率和四个轮子的电流、转速量，接线和帧格式见 [Power 说明](Device_Test/Power/README.md)。
 - `Wireless/`：车与电脑之间的无线桥。
   - `ESP-NOW/`：一对经典 ESP32 的无线串口固件（ESP-IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接云台 C 板），说明见 [ESP-NOW 笔记](Wireless/ESP-NOW/notes.md)。
   - `Pi_Bridge/`：树莓派 5 当无线桥（UDP ⇄ USB 虚拟串口 ⇄ C 板），说明见 [Pi_Bridge 笔记](Wireless/Pi_Bridge/notes.md)。
@@ -95,7 +95,7 @@ cmake --build --preset Debug --clean-first
 
 输出为 `build/Debug/Gimbal_test_JM.elf`。底盘在 `Chassis/Chassis_JM` 下用同一套命令构建，输出 `build/Debug/Chassis_JM.elf`。将 DAPLink 接到对应板子的 SWD 口，再在 CLion 的 OpenOCD 下载配置中选中对应 ELF，运行下载。
 
-Power 工程也使用 Debug 预设，输出 `Device_Test/Power/build/Debug/Power.elf`，下载配置选择 STM32F1 目标。该测试固件收到 ID1 电机有效反馈后会按目标转子 1000 RPM 控制，接线、参数和下载命令见 [Power 说明](Device_Test/Power/README.md)。
+Power 工程也使用 Debug 预设，输出 `Device_Test/Power/build/Debug/Power.elf`，下载配置选择 STM32F1 目标。功率计不控制电机；上车前要改的硬件和下载命令见 [Power 说明](Device_Test/Power/README.md)。
 
 ## 当前验证进度
 

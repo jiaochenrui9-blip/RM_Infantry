@@ -45,23 +45,15 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 get_filename_component(SHARED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../Shared" ABSOLUTE)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    App/Power.c
+    App/ina228.c
     App/robot.c
-    ${SHARED_DIR}/BSP/i2c_bus.c
     ${SHARED_DIR}/BSP/can_bus.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_motor.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_motor_manager.c
-    ${SHARED_DIR}/Devices/DJI_Driver/dji_m3508.c
-    ${SHARED_DIR}/Devices/DJI_Driver/motor_control.c
-    ${SHARED_DIR}/Algorithm/PID.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App
     ${SHARED_DIR}/BSP
-    ${SHARED_DIR}/Devices/DJI_Driver
-    ${SHARED_DIR}/Algorithm
 )
 
 # Add project symbols (macros)
