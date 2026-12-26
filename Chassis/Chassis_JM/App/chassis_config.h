@@ -55,4 +55,14 @@
 #define CHASSIS_ACCEL_MPS2         5.0f
 #define CHASSIS_WZ_ACCEL_DPS2      720.0f
 
+/* 功率模型：P = P0 + Σ(KT·I·ω + K2·I² + K1·|ω|)。P 是底盘总输入功率（W），I 是 Iq（A），ω 是输出轴转速（rad/s）。
+   KT 由 RS02 手册 1.22 N·m/Arms 折算成每安培峰值；K2 = 1.5 × 相电阻（约 0.28 Ω）。四个系数都待用功率计拟合 */
+#define CHASSIS_POWER_KT           0.86f   /* N·m/A，也就是 W/(A·rad/s) */
+#define CHASSIS_POWER_K2           0.42f   /* W/A²，绕组发热 */
+#define CHASSIS_POWER_K1           0.0f    /* W/(rad/s)，随转速的损耗 */
+#define CHASSIS_POWER_P0_W         0.0f    /* 四个轮子加起来的静态功耗 */
+
+/* 底盘总功率上限（W）。写得比底盘能达到的功率大，就是不限 */
+#define CHASSIS_POWER_MAX_W        1000.0f
+
 #endif /* CHASSIS_CONFIG_H */

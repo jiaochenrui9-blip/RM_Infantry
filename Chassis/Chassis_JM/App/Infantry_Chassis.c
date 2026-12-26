@@ -79,6 +79,34 @@ HAL_StatusTypeDef Infantry_Chassis_Init(JM_Manager_t *manager)
     return HAL_OK;
 }
 
+/* 功率模型：P = P0 + Σ(KT·I·ω + K2·I² + K1·|ω|)。返回 0~1，4 个电流都乘它，合力方向不变。
+   电流乘 s 以后机械功率乘 s、发热乘 s²、K1 和 P0 两项不变，所以 总功率 − 上限 = a·s² + b·s + c，解它等于 0 的 s */
+static float Chassis_PowerScale(float power_max_w)
+{
+    float a = 0.0f;
+    float b = 0.0f;
+    float c = CHASSIS_POWER_P0_W - power_max_w;
+
+    for (uint8_t i = 0U; i < CHASSIS_MOTOR_NUM; i++)
+    {
+        float I = chassis_wheels[i].speed_pid.out;
+        float w = chassis_wheels[i].speed_pid.actual;   /* 和 out 同为逻辑方向；motor.velocity_rad_s 是电机自己的方向 */
+        a += CHASSIS_POWER_K2 * I * I;
+        b += CHASSIS_POWER_KT * I * w;                  /* 带符号：刹车时为负，往回送电 */
+        c += CHASSIS_POWER_K1 * fabsf(w);
+    }
+
+    if ((a + b + c) <= 0.0f)
+    {
+        return 1.0f;    /* 没超 */
+    }
+    if (c >= 0.0f)
+    {
+        return 0.0f;    /* 电流全为 0 也超 */
+    }
+    return (-b + sqrtf(b * b - 4.0f * a * c)) / (2.0f * a);    /* 到这里 a > 0、c < 0，两根一正一负，取正的，在 0~1 之间 */
+}
+
 /*每1ms调用一次，给底盘设置速度命令*/
 void Chassis_SetCmd(const ChassisCmd_t *cmd)
 {
@@ -240,7 +268,7 @@ void Chassis_Update(uint32_t now_tick)
         }
     }
 
-    /* 5. 速度环：方向 × 反馈 → PID（输出限在限流内）→ 方向 × 输出，下一次轮到这个电机时发出去。
+    /* 5. 速度环：方向 × 反馈 → PID（输出限在限流内）→ 方向 × 输出 × 功率系数，下一次轮到这个电机时发出去。
           方向两边都乘：填错只是这个轮子反着转；只乘一边就成了正反馈，一直加速到限流。
           RELAX（包括掉线锁住）时不算、不出力：驱动先发一次 DISABLE 关桥，之后只问反馈 */
     for (uint8_t i = 0U; i < CHASSIS_MOTOR_NUM; i++)
@@ -253,9 +281,20 @@ void Chassis_Update(uint32_t now_tick)
         }
         else
         {
-            float current = PID_Calculate(&wheel->speed_pid,
-                                          (float)wheel->direction * wheel->motor.velocity_rad_s, CHASSIS_DT_S);
-            JM_SetCurrent(&wheel->motor, 1U, (float)wheel->direction * current);
+            /*先用PID计算出目标电流，然后功率限制，再发给电机*/
+            PID_Calculate(&wheel->speed_pid,(float)wheel->direction * wheel->motor.velocity_rad_s, CHASSIS_DT_S);
+        }
+    }
+    /*返回功率限制系数*/
+    float k = Chassis_PowerScale(CHASSIS_POWER_MAX_W);
+
+    for (uint8_t i = 0U; i < CHASSIS_MOTOR_NUM; i++)
+    {
+        ChassisWheel_t *wheel = &chassis_wheels[i];
+
+        if (chassis_mode != CHASSIS_MODE_RELAX)
+        {
+            JM_SetCurrent(&wheel->motor, 1U, (float)wheel->direction * wheel->speed_pid.out * k);
         }
     }
 }
