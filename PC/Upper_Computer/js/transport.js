@@ -80,10 +80,10 @@
     onData(cb) { this._data = cb; }
     onClose() {} // 不会自己断开
     async connect() {
-      const ip = await window.rmUdp.open(this.host, this.port);
+      this.ip = await window.rmUdp.open(this.host, this.port); // 解析出的 IP, 取画面也用它
       window.rmUdp.onData((u8) => { if (this.isOpen) this._data(u8); });
       this.isOpen = true;
-      return `UDP ${this.host} (${ip}):${this.port}`;
+      return `UDP ${this.host} (${this.ip}):${this.port}`;
     }
     write(u8) {
       if (!this.isOpen) return false;

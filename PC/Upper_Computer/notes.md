@@ -1,13 +1,14 @@
 # RM-Link（Upper_Computer）笔记
 
 > 控制上位机：键鼠 / 手柄 → 0x0102 控制帧，经桥端 ESP32 ═ESP-NOW═ 车端 ESP32 → C 板 USART1（921600），或者桌面版经 Wi-Fi（UDP）→ 树莓派 `pi_bridge` → CH340 → C 板。帧格式、合并后的命令码表见 `Wireless/ESP-NOW/notes.md`；C 板这头是 `Shared/Link/pc_link` + 云台工程的 `App/robot_cmd`（`Gimbal_test_RS05` 一直在编，`Gimbal_test_JM` 12-21 切回来了）。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-24 加第三种传输方式「UDP → 树莓派」（Pi_Bridge 第 4 步），经树莓派连真 C 板验过，见「2026-12-24」那一节。
-> 此前：2026-12-21 晚间 `js/app.js` 同步 `Gimbal_test_JM` 新 pitch 软限位 `PITCH_MIN = -13.9 / PITCH_MAX = 2.7`，并在使能控制时增加 `YAW_LEAD_MAX = 60°`（yaw 目标相对车实际角的最大超前限幅，防止猛甩鼠标滞后或超 180° 反转），`node --check` 通过（未重打 exe）。此前按 Gimbal_test_JM 现在的 C 板改成 v1.1（模式、参数、急停、状态栏、曲线、模拟车、测试），只在模拟车上跑过，没上车，见最后一节。
+> 最后更新：2026-12-26 UDP 传输接上相机画面，重新打包，见「2026-12-26」那一节。
+> 此前：2026-12-24 加第三种传输方式「UDP → 树莓派」（Pi_Bridge 第 4 步），经树莓派连真 C 板验过，见「2026-12-24」那一节。
+> 更早：2026-12-21 晚间 `js/app.js` 同步 `Gimbal_test_JM` 新 pitch 软限位 `PITCH_MIN = -13.9 / PITCH_MAX = 2.7`，并在使能控制时增加 `YAW_LEAD_MAX = 60°`（yaw 目标相对车实际角的最大超前限幅，防止猛甩鼠标滞后或超 180° 反转），`node --check` 通过（未重打 exe）。此前按 Gimbal_test_JM 现在的 C 板改成 v1.1（模式、参数、急停、状态栏、曲线、模拟车、测试），只在模拟车上跑过，没上车，见最后一节。
 
 ## 当前状态
 
-- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口、UDP 和模拟车、`input.js` 键鼠手柄、`app.js` 解算和界面）。桌面版外壳 `electron/`：`main.js`（串口选择框、UDP 收发）、`preload.js`（把 UDP 交给页面）。
-- 桌面版 12-24 重新打包（版本号还是 1.1.0）：`dist/RM-Link-1.1.0-portable.exe`（免安装）、`dist/RM-Link-1.1.0-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。带 UDP，也带上了 12-21 晚上改的 pitch 软限位和 yaw 超前限幅（那次没重打包）。核对过 `app.asar` 里代码和页面这 6 个文件和源码一致；`dist/win-unpacked/RM-Link.exe` 用临时配置目录开起来，经 UDP 对假 `pi_bridge` 连上、显示在线。两个 exe 本身没双击运行过，打包版没连过真车。旧的 `RM-Link-1.0.0-portable.exe`（11-29，v1.0 协议）还在 `dist/`，别用。
+- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口、UDP 和模拟车、`input.js` 键鼠手柄、`video.js` 相机画面、`app.js` 解算和界面）。桌面版外壳 `electron/`：`main.js`（串口选择框、UDP 收发）、`preload.js`（把 UDP 交给页面）。
+- 桌面版 12-26 重新打包（版本号还是 1.1.0，带相机画面）：`dist/RM-Link-1.1.0-portable.exe`（免安装）、`dist/RM-Link-1.1.0-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。核对过 `app.asar` 里 10 个源文件和源码一致；`dist/win-unpacked/RM-Link.exe` 用临时配置目录开起来，画面 65 帧。两个 exe 本身没双击运行过，打包版没连过真车。旧的 `RM-Link-1.0.0-portable.exe`（11-29，v1.0 协议）还在 `dist/`，别用。
   - 打包：`npm install --no-save --no-package-lock electron@45.5.0`（electron 定在 `%LOCALAPPDATA%\electron\Cache` 里缓存的 45.5.0，不用再下 electron，18 s；不改 `package.json`、不生成 lock），再 `npm run dist:win`（约 3.5 分钟）。`node_modules/`、`dist/` 在根目录 `.gitignore` 里。
 - 传输三种：「模拟车」「串口 → ESP32 发射端」「UDP → 树莓派」（只有桌面版，经 `Wireless/Pi_Bridge`）。
 - 上板：11-29 v1.0 和 Gimbal_test_RS05 两个方向都通，没使能（见 `Gimbal/Gimbal_test_RS05/notes.md` 11-29 那几节）。v1.1 的串口这条还没接过真串口；UDP 这条 12-24 经树莓派接过真 C 板、发过使能的模式，接线加固后跑了十几分钟延迟稳、基本不丢包（掉线的事见 `Wireless/Pi_Bridge/notes.md`）。
@@ -15,6 +16,14 @@
   - [4] 用主机 gcc 把 `tests/c_vectors.c` 和 C 板的 `Shared/Link/pc_link.c` 编在一起比对：C 打的帧和 JS 逐字节一样，C 板能从带噪声、带坏帧的流里解出 JS 打的控制帧、心跳、急停。
   - gcc 不在 PATH 里就设环境变量 `CC`，比如 CLion 自带的 `C:/Program Files/JetBrains/CLion 2026.1/bin/mingw/bin/gcc.exe`。测试会把它的目录加进子进程的 PATH，不加的话 cc1 找不到 DLL，一声不吭地失败。
   - [5] 还查 `firmware/` 下三份旧 Arduino 版头文件一致。那套已经被 `Wireless/ESP-NOW` 取代，里面还是 0x0101 / 0x0301 / 0x0302 的旧协议，不跟着改。
+
+## 2026-12-26 接相机画面
+
+- UDP 传输连上后从同一台树莓派取画面：`http://<树莓派 IP>:8080/video`，IP 用 UDP 解析出来的那个，不加设置项。树莓派那头是 `Device_Test/Camera` 的 `gige-live` 服务（开机自启），640×512。
+- 新文件 `js/video.js`：`fetch` 读 MJPEG，按 Content-Length 切帧，只解最新一张（`createImageBitmap`）；3 s 没数据断开重连。服务端回 `Access-Control-Allow-Origin: *`，file:// 的页面才能跨源读。
+- 界面（`app.js`）：有画面时等比铺满中间、左右留黑，场地图缩到右下角（让开 pitch 刻度尺，窗口太矮就不画），HUD 不变，左上多一行「图传 N 帧 / 无图传」。0.5 s 没新画面就压暗、标“画面停了”，3 s 换回场地图。场地图的画法拆成 `drawScene(区域)`，大图小图共用。
+- 验过（开发版和打包版；端口填 9999，控制帧发到没人收的端口，画面照样是真的）：图传 65 帧，渲染 180 帧/秒（屏幕刷新率）；停相机服务 → 压暗 → 场地图，服务重启后自己恢复；`npm test` 通过。车在线时小图跟着转没看过。
+- 窗口没焦点（多半是被盖住了）时渲染降到约 1 帧/秒，断开图传也一样；用脚本量帧率要在窗口有焦点时量。
 
 ## 2026-12-24 加 UDP → 树莓派（Pi_Bridge 第 4 步）
 

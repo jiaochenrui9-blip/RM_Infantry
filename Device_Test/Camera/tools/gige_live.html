@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>相机调节</title>
+<style>
+:root {
+  --bg: #121314; --card: #1b1d1f; --line: #2c2f33; --track: #33373c;
+  --text: #ececec; --muted: #9a9da1; --accent: #4ea1ff; --good: #3ecf8e; --warn: #f0b429; --bad: #ff6b6b;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; }
+h1 { font-size: 16px; font-weight: 500; }
+.muted { color: var(--muted); font-size: 12px; font-weight: 400; }
+h1 .muted { margin-left: 8px; }
+#dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--bad); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 344px; gap: 12px; padding: 0 16px 16px; }
+.column { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.right { overflow-y: auto; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 11px; flex: none; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.big { font-size: 30px; font-weight: 500; line-height: 1.35; }
+.view { flex: 1; min-height: 0; position: relative; background: #000; border-radius: 10px; overflow: hidden; }
+.view img, .view svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.view p { position: absolute; left: 12px; bottom: 8px; color: #d6d8da; font-size: 12px; text-shadow: 0 0 3px #000; }
+.meter { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--good); }
+#zoom { display: block; width: 320px; height: 240px; margin-top: 6px; image-rendering: pixelated;
+  background: #000; border: 1px solid var(--good); border-radius: 6px; }
+.light { display: flex; align-items: flex-end; gap: 20px; }
+#histogram { flex: 1; display: flex; align-items: flex-end; gap: 2px; height: 48px; margin-top: 6px; }
+#histogram i { flex: 1; min-height: 1px; background: #6b7178; border-radius: 1px; }
+.figure { text-align: right; min-width: 56px; }
+.figure b { display: block; font-size: 20px; font-weight: 500; }
+button { background: #24272a; color: var(--text); border: 1px solid #383c41; border-radius: 6px;
+  padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+button:hover { background: #2e3236; }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #08192b; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#save { width: 100%; padding: 9px; font-size: 13px; flex: none; }
+#save.confirm { background: var(--warn); border-color: var(--warn); color: #241a00; }
+#save:disabled { opacity: .6; cursor: default; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; cursor: pointer; margin: 4px 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--track); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--accent); }
+input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--track); }
+input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
+.presets { display: flex; gap: 6px; align-items: center; }
+.gap { margin-top: 12px; }
+#rate.slow { color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>相机调节<span class="muted" id="model"></span></h1>
+  <div class="muted" aria-live="polite"><span id="dot"></span><span id="state">正在连接</span></div>
+</header>
+<main>
+  <div class="column">
+    <div class="view">
+      <img id="video" src="/stream" alt="实时画面">
+      <svg id="overlay" viewBox="0 0 1280 1024" aria-hidden="true">
+        <rect id="box" fill="none" stroke="#3ecf8e" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <p id="caption">实时画面 · 绿框是对焦区</p>
+    </div>
+    <div class="card light">
+      <div style="flex:1">
+        <div class="muted">亮度分布（左暗右亮）</div>
+        <div id="histogram"></div>
+      </div>
+      <div class="figure"><span class="muted">平均亮度</span><b id="mean">--</b></div>
+      <div class="figure"><span class="muted">过曝</span><b id="clipped">--</b></div>
+    </div>
+  </div>
+
+  <div class="column right">
+    <div class="card">
+      <div class="row"><span class="muted">清晰度</span><button type="button" id="reset">清掉最高值</button></div>
+      <div class="big"><span id="sharpness">--</span> <span class="muted">最高 <span id="peak">--</span></span></div>
+      <div class="meter"><i id="meter"></i></div>
+    </div>
+    <div class="card">
+      <div class="muted">中心放大 2×</div>
+      <img id="zoom" src="/zoom" alt="画面中心放大">
+    </div>
+    <div class="card">
+      <div class="row"><label for="exposure" class="muted">曝光时间</label><span id="exposure-value">--</span></div>
+      <input type="range" id="exposure" min="0" max="1000" step="1">
+      <div class="presets">
+        <button type="button" data-ms="2">2</button>
+        <button type="button" data-ms="5">5</button>
+        <button type="button" data-ms="10">10</button>
+        <button type="button" data-ms="30">30</button>
+        <span class="muted">ms</span>
+      </div>
+      <div class="muted" id="rate">&nbsp;</div>
+      <div class="row gap"><label for="gain" class="muted">增益</label><span id="gain-value">--</span></div>
+      <input type="range" id="gain" min="0" max="149" step="1">
+    </div>
+    <button type="button" id="save">存进相机（掉电不丢）</button>
+    <div class="muted" id="note" aria-live="polite"></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const exposure = $('exposure'), gain = $('gain'), video = $('video'), zoom = $('zoom'), save = $('save');
+const presets = document.querySelectorAll('[data-ms]');
+// 曝光滑块按对数走：0.1 ms ~ 100 ms
+const toMs = v => 0.1 * Math.pow(1000, v / 1000);
+const toPosition = ms => Math.round(1000 * Math.log(ms / 0.1) / Math.log(1000));
+let dragging = null, sending = false, pending = {}, online = true, confirmTimer = 0;
+
+for (let i = 0; i < 32; i++) $('histogram').appendChild(document.createElement('i'));
+const bars = $('histogram').children;
+
+function showExposure(ms) {
+  $('exposure-value').textContent = (ms < 10 ? ms.toFixed(2) : ms.toFixed(1)) + ' ms';
+  presets.forEach(b => b.setAttribute('aria-pressed', String(Math.abs(ms - b.dataset.ms) < 0.02 * b.dataset.ms)));
+  const limit = Math.floor(1000 / ms);
+  $('rate').textContent = limit < 60 ? '这个曝光最多 ' + limit + ' 帧/秒，达不到 60' : '曝光不限制 60 帧/秒';
+  $('rate').classList.toggle('slow', limit < 60);
+}
+
+function showGain(db) { $('gain-value').textContent = db.toFixed(1) + ' dB'; }
+
+function apply(s) {
+  $('model').textContent = s.model;
+  $('sharpness').textContent = s.sharpness;
+  $('peak').textContent = s.peak;
+  $('meter').style.width = (s.peak ? 100 * s.sharpness / s.peak : 0) + '%';
+  $('mean').textContent = s.mean;
+  $('clipped').textContent = s.clipped_percent.toFixed(1) + '%';
+  $('clipped').style.color = s.clipped_percent > 5 ? 'var(--warn)' : '';
+  const top = Math.max(1, ...s.histogram);
+  s.histogram.forEach((n, i) => bars[i].style.height = (100 * n / top) + '%');
+  if (s.width) {
+    $('overlay').setAttribute('viewBox', '0 0 ' + s.width + ' ' + s.height);
+    ['x', 'y', 'width', 'height'].forEach((name, i) => $('box').setAttribute(name, s.roi[i]));
+    $('caption').textContent = '实时画面 ' + s.width + ' × ' + s.height + ' · 绿框是对焦区';
+  }
+  // 正在拖、改的值还没生效时，不用读回值去挪滑块；exposure_us 为 0 是服务还没读到
+  if (!s.exposure_us || sending) return;
+  if (dragging !== exposure && !('exposure' in pending)) {
+    exposure.value = toPosition(s.exposure_us / 1000);
+    showExposure(s.exposure_us / 1000);
+  }
+  if (dragging !== gain && !('gain' in pending)) {
+    gain.value = Math.round(s.gain_db * 10);
+    showGain(s.gain_db);
+  }
+}
+
+// 一次只发一个 /set，发完再带上最新的值
+function send() {
+  if (sending || !Object.keys(pending).length) return;
+  const query = new URLSearchParams(pending);
+  pending = {};
+  sending = true;
+  fetch('/set?' + query).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(apply)
+    .catch(() => $('note').textContent = '相机没接受这次设置')
+    .finally(() => { sending = false; send(); });
+}
+
+function setExposure(ms) {
+  pending.exposure = Math.round(ms * 1000);
+  showExposure(ms);
+  send();
+}
+
+exposure.addEventListener('input', () => setExposure(toMs(+exposure.value)));
+gain.addEventListener('input', () => { pending.gain = (gain.value / 10).toFixed(1); showGain(gain.value / 10); send(); });
+[exposure, gain].forEach(el => el.addEventListener('pointerdown', () => dragging = el));
+addEventListener('pointerup', () => dragging = null);
+addEventListener('pointercancel', () => dragging = null);
+presets.forEach(b => b.addEventListener('click', () => { exposure.value = toPosition(+b.dataset.ms); setExposure(+b.dataset.ms); }));
+$('reset').addEventListener('click', () => { pending.reset = 1; send(); });
+
+function resetSave() {
+  clearTimeout(confirmTimer);
+  confirmTimer = 0;
+  save.classList.remove('confirm');
+  save.textContent = '存进相机（掉电不丢）';
+}
+
+// 会改相机的上电默认，点两次才执行
+save.addEventListener('click', async () => {
+  if (!confirmTimer) {
+    save.classList.add('confirm');
+    save.textContent = '再点一次确认：写入用户配置 1 并设为上电默认';
+    confirmTimer = setTimeout(resetSave, 4000);
+    return;
+  }
+  resetSave();
+  save.disabled = true;
+  $('note').textContent = '正在写入相机…';
+  try {
+    const result = await (await fetch('/save', { method: 'POST' })).json();
+    $('note').textContent = result.ok ? '已存进相机，下次上电用这套设置' : '没存上：' + result.error;
+  } catch {
+    $('note').textContent = '没存上：服务没回应';
+  }
+  save.disabled = false;
+});
+
+function showState(color, text) {
+  $('dot').style.background = color;
+  $('state').textContent = text;
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch('/stats', { cache: 'no-store' })).json();
+    if (!online) { video.src = '/stream?' + Date.now(); zoom.src = '/zoom?' + Date.now(); }
+    online = true;
+    apply(s);
+    if (s.age_ms < 1500) showState('var(--good)', '已连接 · ' + s.fps + ' 帧/秒');
+    else showState('var(--warn)', '相机没有画面');
+  } catch {
+    online = false;
+    showState('var(--bad)', '连不上树莓派上的服务');
+  }
+  setTimeout(poll, 200);
+}
+poll();
+</script>
+</body>
+</html>

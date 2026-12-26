@@ -34,6 +34,12 @@
   // yaw 目标相对车实际角的最大超前量 (度): 防止猛甩鼠标累积过大滞后, 也避免超前超过 180° 后走最短路径反转
   const YAW_LEAD_MAX = 60;
 
+  // 相机画面: UDP 传输连上后从同一台树莓派取 (gige_live.py 的 /video)
+  const VIDEO_PORT = 8080;
+  const VIDEO_STALL_MS = 500; // 这么久没有新画面: 压暗, 标出停了多久
+  const VIDEO_LOST_MS = 3000; // 再久就换回场地图
+  const video = new window.VideoStream();
+
   const MODES = [
     { id: L.MODE.RELAX, name: '无力', en: 'RELAX', ico: '⏻', key: 'V', num: '1', cls: 'relax' },
     { id: L.MODE.FOLLOW, name: '跟随', en: 'FOLLOW', ico: '⇧', key: 'Z', num: '2' },
@@ -164,6 +170,7 @@
       st.estopSync = false;
       logEvent(`已连接: ${desc}`, 'ev-ok');
       window.addEventListener('beforeunload', beforeUnload);
+      if (kind === 'udp') video.start(`http://${t.ip}:${VIDEO_PORT}/video`);
     } catch (e) {
       lockConn(false);
       $('btn-connect').textContent = '连接';
@@ -184,6 +191,7 @@
   }
   function afterDisconnect() {
     transport = null;
+    video.stop();
     st.car = null; st.link = null; st.rtt = null;
     $('btn-connect').textContent = '连接';
     $('btn-connect').classList.remove('danger');
@@ -539,12 +547,14 @@
     colors = null;
   }
 
-  /* ===================== 渲染: 场地 ===================== */
+  /* ===================== 渲染: 画面 / 场地 ===================== */
   const field = $('field');
   const fg = field.getContext('2d');
   let colors = null;
   const getColors = () => colors || (colors = { accent: css('--accent'), rgb: css('--accent-rgb'), ok: css('--ok'), warn: css('--warn'), bad: css('--bad'), dim: css('--dim') });
-  // 世界系: X 右, Y 上, 角度从"上"逆时针为正 (和车回的 heading、gimbal_yaw 一样)
+  const ladderHeight = (H) => Math.min(220, H * 0.45); // 右侧 pitch 刻度尺
+
+  // 有相机画面时铺画面、场地图缩到右下角; 没有时整块是场地图
   function drawField(dtS) {
     const dpr = window.devicePixelRatio || 1;
     const W = field.clientWidth, H = field.clientHeight;
@@ -565,8 +575,46 @@
     const heading = st.headDisp * DEG;
     const gyaw = st.gyawDisp * DEG;
 
-    const S = Math.max(40, Math.min(W, H) / 7.5); // px / m
-    const px = W / 2, py = H / 2;
+    if (video.age() < VIDEO_LOST_MS) drawVideo(g, W, H, C, online);
+    else drawScene(g, 0, 0, W, H, Math.max(40, Math.min(W, H) / 7.5), C, online);
+    drawHud(g, W, H, C, online, gyaw, heading);
+  }
+
+  // 画面等比铺满 (多出来的边留黑)
+  function drawVideo(g, W, H, C, online) {
+    const f = video.frame;
+    const k = Math.min(W / f.width, H / f.height), w = f.width * k, h = f.height * k;
+    g.fillStyle = '#04070b'; g.fillRect(0, 0, W, H);
+    g.drawImage(f, (W - w) / 2, (H - h) / 2, w, h);
+    const age = video.age();
+    if (age > VIDEO_STALL_MS) {
+      g.fillStyle = 'rgba(6,10,16,.55)'; g.fillRect(0, 0, W, H);
+      g.font = '700 18px ' + css('--sans'); g.textAlign = 'center'; g.fillStyle = C.warn;
+      g.fillText(`画面停了 ${(age / 1000).toFixed(1)} s`, W / 2, H / 2 - 40);
+    }
+
+    // 右下角的场地小图, 高度让开 pitch 刻度尺
+    const mh = Math.min(150, H / 2 - ladderHeight(H) / 2 - 34), mw = mh * 4 / 3;
+    if (mh < 60) return;
+    const mx = W - 12 - mw, my = H - 12 - mh;
+    g.save();
+    roundRect(g, mx, my, mw, mh, 8); g.clip();
+    g.fillStyle = 'rgba(8,13,22,.92)'; g.fillRect(mx, my, mw, mh);
+    drawScene(g, mx, my, mw, mh, mh / 1.6, C, online);
+    g.restore();
+    g.strokeStyle = `rgba(${C.rgb},.5)`; g.lineWidth = 1; roundRect(g, mx, my, mw, mh, 8); g.stroke();
+    g.font = '11px ' + css('--sans'); g.textAlign = 'left'; g.fillStyle = 'rgba(200,220,245,.55)';
+    g.fillText('场地', mx + 8, my + 16);
+  }
+
+  // 俯视场地图, 画在 (left, top) 起宽 W 高 H 的区域里, 车在正中, S 是每米像素数。
+  // 世界系: X 右, Y 上, 角度从"上"逆时针为正 (和车回的 heading、gimbal_yaw 一样)
+  function drawScene(g, left, top, W, H, S, C, online) {
+    const now = performance.now();
+    const car = st.car;
+    const heading = st.headDisp * DEG;
+    const gyaw = st.gyawDisp * DEG;
+    const px = left + W / 2, py = top + H / 2;
     const sx = (x) => px + x * S;
     const sy = (y) => py - y * S;
 
@@ -576,12 +624,12 @@
     for (let gx = Math.floor(x0 * 2) / 2; gx <= x1; gx += 0.5) {
       const major = Math.abs(gx - Math.round(gx)) < 1e-6;
       g.strokeStyle = major ? 'rgba(110,150,200,.13)' : 'rgba(110,150,200,.05)';
-      g.beginPath(); g.moveTo(Math.round(sx(gx)) + 0.5, 0); g.lineTo(Math.round(sx(gx)) + 0.5, H); g.stroke();
+      g.beginPath(); g.moveTo(Math.round(sx(gx)) + 0.5, top); g.lineTo(Math.round(sx(gx)) + 0.5, top + H); g.stroke();
     }
     for (let gy2 = Math.floor(y0 * 2) / 2; gy2 <= y1; gy2 += 0.5) {
       const major = Math.abs(gy2 - Math.round(gy2)) < 1e-6;
       g.strokeStyle = major ? 'rgba(110,150,200,.13)' : 'rgba(110,150,200,.05)';
-      g.beginPath(); g.moveTo(0, Math.round(sy(gy2)) + 0.5); g.lineTo(W, Math.round(sy(gy2)) + 0.5); g.stroke();
+      g.beginPath(); g.moveTo(left, Math.round(sy(gy2)) + 0.5); g.lineTo(left + W, Math.round(sy(gy2)) + 0.5); g.stroke();
     }
 
     // ---- 车 ----
@@ -633,9 +681,8 @@
     g.restore();
 
     if (!online) {
-      g.fillStyle = 'rgba(6,10,16,.35)'; g.fillRect(0, 0, W, H);
+      g.fillStyle = 'rgba(6,10,16,.35)'; g.fillRect(left, top, W, H);
     }
-    drawHud(g, W, H, C, online, gyaw, heading);
   }
 
   function roundRect(g, x, y, w, h, r) {
@@ -675,7 +722,7 @@
 
     // ---- 右侧 pitch 梯 (编码器角): 红线是软限位, 空心三角是目标 ----
     const pitch = online ? st.car.gimbal_pitch / 100 : 0;
-    const lx = W - 46, lcy = H / 2, lh = Math.min(220, H * 0.45);
+    const lx = W - 46, lcy = H / 2, lh = ladderHeight(H);
     const ly = (d) => lcy - (d - pitch) * (lh / 60);
     g.fillStyle = 'rgba(6,10,16,.55)'; roundRect(g, lx - 20, lcy - lh / 2, 52, lh, 6); g.fill();
     g.save(); g.beginPath(); g.rect(lx - 20, lcy - lh / 2, 52, lh); g.clip();
@@ -722,9 +769,14 @@
     if (st.friction) fl.push('FRIC'); if (st.fire) fl.push('FIRE');
     g.fillText(`LV ${cfg.level}%  ${fl.join(' ') || '—'}`, 28, H - 26);
 
-    // ---- 左上 ----
-    g.textAlign = 'left'; g.font = '11px ' + mono; g.fillStyle = 'rgba(200,220,245,.55)';
-    g.fillText(`${fps.toFixed(0)} FPS  ·  ${cfg.rate} Hz TX`, 14, 24);
+    // ---- 左上 (垫一层底, 亮的画面上也看得清) ----
+    const lines = [`${fps.toFixed(0)} FPS  ·  ${cfg.rate} Hz TX`];
+    if (transport && transport.name === 'udp') lines.push(video.age() < VIDEO_STALL_MS ? `图传 ${video.fps} 帧` : '无图传');
+    g.textAlign = 'left'; g.font = '11px ' + mono;
+    g.fillStyle = 'rgba(6,10,16,.55)';
+    roundRect(g, 8, 10, Math.max(...lines.map((t) => g.measureText(t).width)) + 12, 6 + lines.length * 15, 5); g.fill();
+    g.fillStyle = 'rgba(200,220,245,.75)';
+    lines.forEach((t, i) => g.fillText(t, 14, 24 + i * 15));
   }
 
   /* ===================== 渲染: 手柄示意 (彩虹2 PRO, Xbox 布局: 左摇杆在上, 右摇杆在下) ===================== */

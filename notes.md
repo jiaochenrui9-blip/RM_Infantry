@@ -39,6 +39,7 @@ RM_Infantry/
 ├── Device_Test/                ← 单个器件的上板测试
 │   ├── RS05_test/              ← RS05 单电机测试（2026-11-09）：C 板 CAN1 只接一个 RS05，OpenOCD 读写，见其 notes.md
 │   ├── JM_test/                ← JM 单电机测试（2026-12-13）：C 板 CAN1 只接一个 YHorizon-JM（原生协议），OpenOCD 读写，见其 notes.md
+│   ├── Camera/                 ← 海康 GigE 相机接树莓派 5（2026-12-26）：图传给 RM-Link，树莓派上开机自启的 gige-live 服务（端口 8080，pi_bridge 是 9000），见其 notes.md
 │   └── Power/                  ← F103 + INA228 功率计，挂底盘 CAN1 旁听、发 0x0F0，见其 README、notes.md
 ├── Sim/                        ← 电脑上跑的主机仿真（编真代码 + 模型）
 │   ├── HostTest/               ← 云台（GM6020 版）：改了云台代码就跑一遍（见其 README）
