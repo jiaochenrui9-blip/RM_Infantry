@@ -2,7 +2,7 @@
  * RM-Link 桌面版 (Electron) 主进程
  *  - 加载同目录上一级的 index.html (与网页版共用同一套前端代码)
  *  - Web Serial: 由主进程弹出串口选择框
- *  - UDP (树莓派上的 pi_bridge): 主进程收发, 经 preload.js 给页面
+ *  - UDP (树莓派上的 pi_bridge): 主进程收发, 经 preload.js 给页面; 走 Wi-Fi 时让网卡进流媒体模式 (wlan.js)
  *  - 去掉菜单栏 → Ctrl+W 等快捷键不会误关窗口
  *  - 已连接时关闭窗口会弹窗确认
  */
@@ -11,6 +11,7 @@ const { app, BrowserWindow, Menu, dialog, session, ipcMain } = require('electron
 const dgram = require('dgram');
 const dns = require('dns');
 const path = require('path');
+const wlan = require('./wlan.js');
 
 app.setAppUserModelId('com.jjjg.rmlink');
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -106,6 +107,11 @@ let udp = null;
 function closeUdp() {
   if (udp) udp.close();
   udp = null;
+  wlan.release();
+}
+
+function showWlan(state) {
+  if (!win.isDestroyed()) win.webContents.send('wlan:state', state);
 }
 
 function setupUdp() {
@@ -118,6 +124,7 @@ function setupUdp() {
     udp.on('message', (msg) => { if (!event.sender.isDestroyed()) event.sender.send('udp:data', msg); });
     // connect 以后只收这个对端的包, send 不用再带地址
     await new Promise((resolve, reject) => udp.connect(port, address, (err) => (err ? reject(err) : resolve())));
+    wlan.hold(udp.address().address, showWlan); // connect 以后本机地址就是走的那块网卡的
     return address;
   });
   ipcMain.on('udp:send', (event, data) => { if (udp) udp.send(data); });

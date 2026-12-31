@@ -1,21 +1,55 @@
 # RM-Link（Upper_Computer）笔记
 
 > 控制上位机：键鼠 / 手柄 → 0x0102 控制帧，经桥端 ESP32 ═ESP-NOW═ 车端 ESP32 → C 板 USART1（921600），或者桌面版经 Wi-Fi（UDP）→ 树莓派 `pi_bridge` → CH340 → C 板。帧格式、合并后的命令码表见 `Wireless/ESP-NOW/notes.md`；C 板这头是 `Shared/Link/pc_link` + 云台工程的 `App/robot_cmd`（`Gimbal_test_RS05` 一直在编，`Gimbal_test_JM` 12-21 切回来了）。跨模块约定见 `RM_Infantry/notes.md`。
-> 最后更新：2026-12-26 UDP 传输接上相机画面，重新打包，见「2026-12-26」那一节。
-> 此前：2026-12-24 加第三种传输方式「UDP → 树莓派」（Pi_Bridge 第 4 步），经树莓派连真 C 板验过，见「2026-12-24」那一节。
+> 最后更新：2026-12-31 v1.2.3：pitch 的固定范围拿掉了（限位只在 C 板上），回中不再被超前量截掉，只在模拟车上验过，见「2026-12-31 pitch 限位、回中」那一节。
+> 此前：2026-12-31 v1.2.1：经 Wi-Fi 连树莓派时让无线网卡进流媒体模式，开车一卡一卡的那种停顿没了，真车开过 7 分钟，见「2026-12-31 Wi-Fi 低延迟」那一节。
+> 此前：2026-12-26 UDP 传输接上相机画面，见「2026-12-26」那一节。
+> 再早：2026-12-24 加第三种传输方式「UDP → 树莓派」（Pi_Bridge 第 4 步），经树莓派连真 C 板验过，见「2026-12-24」那一节。
 > 更早：2026-12-21 晚间 `js/app.js` 同步 `Gimbal_test_JM` 新 pitch 软限位 `PITCH_MIN = -13.9 / PITCH_MAX = 2.7`，并在使能控制时增加 `YAW_LEAD_MAX = 60°`（yaw 目标相对车实际角的最大超前限幅，防止猛甩鼠标滞后或超 180° 反转），`node --check` 通过（未重打 exe）。此前按 Gimbal_test_JM 现在的 C 板改成 v1.1（模式、参数、急停、状态栏、曲线、模拟车、测试），只在模拟车上跑过，没上车，见最后一节。
 
 ## 当前状态
 
-- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口、UDP 和模拟车、`input.js` 键鼠手柄、`video.js` 相机画面、`app.js` 解算和界面）。桌面版外壳 `electron/`：`main.js`（串口选择框、UDP 收发）、`preload.js`（把 UDP 交给页面）。
-- 桌面版 12-26 重新打包（版本号还是 1.1.0，带相机画面）：`dist/RM-Link-1.1.0-portable.exe`（免安装）、`dist/RM-Link-1.1.0-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。核对过 `app.asar` 里 10 个源文件和源码一致；`dist/win-unpacked/RM-Link.exe` 用临时配置目录开起来，画面 65 帧。两个 exe 本身没双击运行过，打包版没连过真车。旧的 `RM-Link-1.0.0-portable.exe`（11-29，v1.0 协议）还在 `dist/`，别用。
-  - 打包：`npm install --no-save --no-package-lock electron@45.5.0`（electron 定在 `%LOCALAPPDATA%\electron\Cache` 里缓存的 45.5.0，不用再下 electron，18 s；不改 `package.json`、不生成 lock），再 `npm run dist:win`（约 3.5 分钟）。`node_modules/`、`dist/` 在根目录 `.gitignore` 里。
+- 前端是 `index.html` + `js/`（`protocol.js` 协议、`transport.js` 串口、UDP 和模拟车、`input.js` 键鼠手柄、`video.js` 相机画面、`app.js` 解算和界面）。桌面版外壳 `electron/`：`main.js`（串口选择框、UDP 收发）、`preload.js`（把 UDP 交给页面）、`wlan.js` + `wlan_stream.ps1`（Wi-Fi 低延迟）。
+- 桌面版 12-31 重新打包（1.2.3）：`dist/RM-Link-1.2.3-portable.exe`（免安装）、`dist/RM-Link-1.2.3-setup.exe`（安装包），electron 45.5.0、electron-builder 26.18.0，没签名。1.2.3 还没上车开过（和 1.2.1 只差 pitch 限位和回中）；安装包没装过。`dist/` 里旧的别用：1.2.2 回中离得远时只转一段，1.2.1 的 pitch 上限写死在 2.7°，1.2.0 的办法挡不住卡顿、退出时 Wi-Fi 会断一下，1.1.0 什么都没做，1.0.0 是 v1.0 协议。
+  - 打包：`npm install --no-save --no-package-lock electron@45.5.0`（electron 定在 `%LOCALAPPDATA%\electron\Cache` 里缓存的 45.5.0，不用再下 electron，18 s；不改 `package.json`、不生成 lock），再 `npm run dist:win`（约 3.5 分钟）。安装包那步偶尔报 `Can't open output file`（免安装版这时已经打好，`setup.exe` 只有几百 KB、是坏的），单独重打 `npx electron-builder --win nsis --x64` 就行。命令接了 `| tail` 时退出码是 0，要看输出和文件大小。`node_modules/`、`dist/` 在根目录 `.gitignore` 里。
 - 传输三种：「模拟车」「串口 → ESP32 发射端」「UDP → 树莓派」（只有桌面版，经 `Wireless/Pi_Bridge`）。
 - 上板：11-29 v1.0 和 Gimbal_test_RS05 两个方向都通，没使能（见 `Gimbal/Gimbal_test_RS05/notes.md` 11-29 那几节）。v1.1 的串口这条还没接过真串口；UDP 这条 12-24 经树莓派接过真 C 板、发过使能的模式，接线加固后跑了十几分钟延迟稳、基本不丢包（掉线的事见 `Wireless/Pi_Bridge/notes.md`）。
 - 测试 `node tests/protocol.test.js`（32 项）：
   - [4] 用主机 gcc 把 `tests/c_vectors.c` 和 C 板的 `Shared/Link/pc_link.c` 编在一起比对：C 打的帧和 JS 逐字节一样，C 板能从带噪声、带坏帧的流里解出 JS 打的控制帧、心跳、急停。
   - gcc 不在 PATH 里就设环境变量 `CC`，比如 CLion 自带的 `C:/Program Files/JetBrains/CLion 2026.1/bin/mingw/bin/gcc.exe`。测试会把它的目录加进子进程的 PATH，不加的话 cc1 找不到 DLL，一声不吭地失败。
   - [5] 还查 `firmware/` 下三份旧 Arduino 版头文件一致。那套已经被 `Wireless/ESP-NOW` 取代，里面还是 0x0101 / 0x0301 / 0x0302 的旧协议，不跟着改。
+
+## 2026-12-31 pitch 限位、回中（v1.2.2、v1.2.3）
+
+- 为什么：上位机原来自己存一份 pitch 范围，C 板的上限改成 5.7° 以后上位机还卡在 2.7°。C 板的 `Gimbal_AxisControl` 在编码器、IMU 两个模式下都把目标限在软限位里，上位机不用再抄一份。
+- 做法：`app.js` 里 `PITCH_MIN` / `PITCH_MAX` 换成超前量 `PITCH_LEAD_MAX = 10°`：输入只能把目标推到比车回的实际角超前 10° 为止。pitch 刻度尺上的两条红线跟着删了。
+- 超前量不能整个去掉：推过限位的量会一直累积，往回拉要先退完这段云台才动。现在最多空走 10°；一下甩超过 10° 的部分会被丢掉，嫌短就改大。
+- yaw 和 pitch 都走 `limitLead`：只限输入推出去的量，输入之前就更远的目标不往回拽。原来 yaw 直接 `clamp` 在实际角 ±60° 里，回中（B）给的目标离得远会被拽回来，只转 60° 就停（模拟车上 −134° 回中停在 −74°）。
+- 模拟车的限位改成和 C 板一样（`transport.js` 的 `SIM.PITCH_MIN` / `PITCH_MAX`），改 C 板限位后它会旧，只影响离线演示。
+- 验过（模拟车 + 假手柄）：一直往上推车停在 5.7°、目标停在 15.7°；往回拉云台跟着下；下限停在 −13.9°；yaw 从 −132° 回中到 0°，pitch 从下限回中到 0°。`npm test` 通过。没上车。
+- 起本机服务器看页面别用 8765（`.claude/launch.json` 里写的是它）：RM-Tuner 也用 8765，Windows 上 `python -m http.server` 能绑到同一个端口，会抢它的请求。用别的端口，比如 8791。
+- 页面的读数靠 `requestAnimationFrame` 刷新，内置浏览器被别的窗口盖住时读到的全是旧值。脚本测页面用 `node_modules/electron/dist/electron.exe` 跑一个离屏窗口（`show: false`、`offscreen: true`、`app.setPath('userData', 临时目录)`），在里面换掉 `navigator.getGamepads`、`document.hidden`。车的状态那一栏 100 ms 才刷新一次，比目标慢。
+
+## 2026-12-31 Wi-Fi 低延迟（v1.2.1）
+
+- 为什么：无线网卡扫别的信道时每次离开热点约 0.12 s、连着几秒，控制帧间隔超过 C 板的 100 ms 就无力一下。查的过程、数据、这个模式要注意的地方在 `Wireless/Pi_Bridge/notes.md`「开车一卡一卡的原因」「扫描怎么压住」。
+- 做法：UDP 连上以后 `electron/wlan.js` 起一个 PowerShell 助手 `electron/wlan_stream.ps1`。它按 socket 的本机地址认出无线网卡，用 `WlanSetInterface` 关后台扫描、开流媒体模式，每 2 s 看一次，Wi-Fi 断过、设置掉了就重设。普通权限。走网线、回环时它以退出码 3 结束，什么都不做。
+- 收尾不用管：设置跟着助手的句柄走，助手没了系统就恢复。断开时主进程结束助手；RM-Link 退出、崩溃、被强行结束时，助手发现它的进程没了就自己退。
+- 顶栏「Wi-Fi」那格：「低延迟」是开着，「普通」是没开上。窗口 1280~1920 宽都放得下。
+- 台架验过（本机 AX203。每次先重启网卡，清掉驱动里留下的状态；RM-Link 连树莓派 9100 口上的收包脚本，不经过 `pi_bridge`，没碰车）：
+
+  | 版本 | 每秒发包 | 连上热点后第 180~182 s，每秒最大间隔 |
+  |---|---|---|
+  | 1.1.0 免安装版 | 105 | 143、127、130 ms |
+  | 1.2.1 免安装版 | 105 | 13~28 ms（第 176~190 s 都算上） |
+  | 1.2.1 开发版 | 55 | 21~32 ms（同上） |
+
+  - 点连接后约 1 s 开好；断开 Wi-Fi 再连，2 s 内自己重新打开。点断开、`taskkill /F`：助手没留下，设置恢复，Wi-Fi 不断。
+- **上车（12-31，使能 7 分钟）**：控制帧间隔最大 69 ms，没有一秒超过 100 ms。途中网卡扫了两阵（11 s、8 s），车都没无力。
+- 还有一种停顿它管不了：**主进程自己顿住**。刚点连接时停 100~130 ms，停完攒下的包一下子全到：页面照常在发，卡在主进程转发 UDP 这一步（记了主进程定时器的迟到，和树莓派收包的停顿对得上）。1.1.0 也有，点连接那下 68 ms，之后还有一次 90 ms。电脑认出手柄时停 113 ms 可能是同一类，没单独验。要去掉得把发包挪出主进程，没做；先插好手柄、连上等半分钟再使能就避开了。
+- 没验：另一台电脑（别的网卡管不管用不知道）；安装包。
+- **1.2.0 的办法不用了**：`netsh wlan set autoconfig enabled=no` 只挡得住 `WlanScan`，挡不住驱动自己的扫描，第 180 s 照样停 128~143 ms。代价还不小：要管理员；关着时搜不到、换不了网络；恢复时 Wi-Fi 会断一下；设置存盘，没恢复的话重启也还是关着。
+- `npm test` 里的 `tests/wlan.test.js`（7 项）：一项起真助手认回环，其余用假助手，不碰网卡。
 
 ## 2026-12-26 接相机画面
 
@@ -42,7 +76,7 @@
 1. **目标同步**：原来只在上位机自己选了无力或急停时，才拿 CAR_STATUS 的云台角同步 yaw / pitch 目标。下面几种情况车回的是无力，上位机照样累加鼠标：选了 AUTO（固件当无力）；IMU 升温或标定时就选了模式；云台电机掉过线被锁住；急停只锁在车端。车一进闭环，云台就转到攒下来的目标。
    - 改成 `controlTick` 里分两层：`want` 是这边选了模式、没急停，控制帧带 ENABLE；`control` 是车也回了 ENABLE。
    - 没有 `control` 时速度给 0，目标跟着车回的实际角走。yaw 按 `wrap180` 的差值累加，目标保持连续，不会跳 360°。
-2. **pitch 目标范围**：原来是 −20° ~ +35°，固件软限位是编码器角 −10.8° ~ +5.8°，多出来的是死区。改成 `app.js` 的 `PITCH_MIN` / `PITCH_MAX`，和 `gimbal_config.h` 一样；改软限位时两边要一起改。
+2. **pitch 目标范围**：原来是 −20° ~ +35°，固件软限位是编码器角 −10.8° ~ +5.8°，多出来的是死区。当时改成和 `gimbal_config.h` 一样的固定范围；1.2.2 起上位机不再存范围，见最上面「2026-12-31 pitch 限位」。
 3. **模式**：只留无力 / 跟随 / 小陀螺 / 不跟随（INDEPENDENT 改叫「不跟随」），键是 V Z F X 和 1~4。
    - 删了精准（固件当跟随、不限速）和自主（固件当无力）。
    - Q / E 旋转、手柄 LB / RB、「最大角速度」删了，wz 固定发 0。
@@ -78,14 +112,13 @@
 
 ### 还没做 / 要知道的
 
-- pitch 软限位只有 `app.js` 是 −13.9° ~ +2.7°；README、`index.html` 帮助页、`transport.js` 模拟车和下面第 2 条写的还是 −10.8° ~ +5.8°，要对齐。
 - UDP 这条的失控保护（断链后无力）还没专门测（Pi_Bridge 第 5 步）。
 - 网页版切到后台时，浏览器可能把定时器降频，控制帧跟着降、车会一会儿有力一会儿无力（推的，没试）；exe 的 `electron/main.js` 设了 `backgroundThrottling: false`。
 - C 板还缺、要改 `robot_cmd.c` 的（模块接口，先定接口、自己写第一版）：
   - CAR_STATUS 的 flags 按发射实际模式填 FRICTION / FIRE；
   - err_code 加位：IMU 未就绪（`RobotCmd_Update` 里有 `imu->valid`）、云台锁住要先无力；发射离线和云台离线分开。
   - 有了这些，横幅能说准原因，「摩擦轮」状态也能显示回来。
-- pitch 的角：Gimbal_test_JM 上 pitch 目标和 CAR_STATUS.gimbal_pitch 都是编码器角，Gimbal_test_RS05、Gimbal_F405_JM 是对地角。RM-Link 两种都按「目标和车回的是同一种角」处理；但 `PITCH_MIN` / `PITCH_MAX`（−10.8° ~ +5.8°）是 JM 版的软限位，接别的云台工程要跟着改。
+- pitch 的角：Gimbal_test_JM 上 pitch 目标和 CAR_STATUS.gimbal_pitch 都是编码器角，Gimbal_test_RS05、Gimbal_F405_JM 是对地角。RM-Link 两种都按「目标和车回的是同一种角」处理，限位在各工程的 C 板上，换云台工程上位机不用改。
 - 固件这头：
   - 切回 robot_cmd 以后，`tools/` 的脚本都用不了（都要 `gimbal_test`，`gimbal_watch.py` 启动时找不到这个符号就退出）。
   - yaw 加速度前馈遇到台阶目标会在 ±0.43 A 之间跳（仿真看到的，没上板）；正弦测试要 test_cmd 固件。

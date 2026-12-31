@@ -106,8 +106,8 @@
     TIMEOUT_MS: 100,        // pc_link.h 的 PC_LINK_TIMEOUT_MS
     IMU_READY_S: 2,         // 连上后这么久 IMU 才算好 (实车是上电后升温、标定, 要更久), 这之前选模式车不进
     GIMBAL_DPS: 100,        // 云台斜坡最大速度 (gimbal_config.h 0.1 °/ms)
-    PITCH_MIN: -10.8,       // pitch 软限位, 编码器角
-    PITCH_MAX: 5.8,
+    PITCH_MIN: -13.9,       // pitch 软限位, 编码器角 (gimbal_config.h)
+    PITCH_MAX: 5.7,
     FOLLOW_KP: 3,           // 底盘跟随: wz = KP × 云台相对底盘的角 (chassis_config.h)
     FOLLOW_MAX_DPS: 180,
     SPIN_DPS: 250,          // 小陀螺, 逆时针

@@ -28,11 +28,13 @@
   try { const q = new URLSearchParams(location.search).get('scheme'); if (q === 'pad' || q === 'kbm') cfg.scheme = q; } catch (e) { /* ignore */ }
   const saveCfg = () => { try { localStorage.setItem('rmlink.cfg', JSON.stringify(cfg)); } catch (e) { /* ignore */ } };
 
-  // 云台 pitch 软限位 (编码器角, 抬头为正), 和 Gimbal_test_JM 的 gimbal_config.h 里 GIMBAL_PITCH_MIN_DEG / MAX_DEG 一样。
-  // 目标超出去固件也是贴着限位走, 这里先限住, 免得推过头以后往回拉要先退掉多出来的那段
-  const PITCH_MIN = -13.9, PITCH_MAX = 2.7;
-  // yaw 目标相对车实际角的最大超前量 (度): 防止猛甩鼠标累积过大滞后, 也避免超前超过 180° 后走最短路径反转
+  // pitch 限位只在 C 板上 (云台工程的 gimbal_config.h), 这里不抄一份。下面两个是目标相对车实际角的最大超前量 (度)。
+  // pitch: 推过限位以后目标不会越攒越多, 往回拉最多空走这么多
+  const PITCH_LEAD_MAX = 10;
+  // yaw: 防止猛甩鼠标累积过大滞后, 也避免超前超过 180° 后走最短路径反转
   const YAW_LEAD_MAX = 60;
+  // 输入只能把目标 t 推到超前车实际角不超过 lead; 输入之前 (prev) 就更远的 (刚按了回中) 不往回拽
+  const limitLead = (t, prev, actual, lead) => clamp(t, Math.min(prev, actual - lead), Math.max(prev, actual + lead));
 
   // 相机画面: UDP 传输连上后从同一台树莓派取 (gige_live.py 的 /video)
   const VIDEO_PORT = 8080;
@@ -149,6 +151,16 @@
     $('sel-baud').hidden = udp;
     $('inp-host').hidden = $('inp-port').hidden = !udp;
     $('v-rssi').parentElement.hidden = $('v-loss').parentElement.hidden = udp;
+  }
+
+  // 经 Wi-Fi 连树莓派时, 主进程让无线网卡进流媒体模式, 免得它扫别的信道时链路一停一停。s 的取值见 electron/wlan.js 的 hold
+  function showWlan(s) {
+    $('pill-wlan').hidden = !s;
+    if (!s) return;
+    const on = s === 'on';
+    $('pill-wlan').className = 'pill ' + (on ? 'on' : 'warn');
+    $('v-wlan').textContent = on ? '低延迟' : '普通';
+    logEvent(on ? 'Wi-Fi 低延迟已开' : 'Wi-Fi 低延迟没开 (Wi-Fi 断了, 或者网卡不支持), 隔几分钟可能会卡几秒', on ? 'ev-ok' : 'ev-warn');
   }
 
   async function connect() {
@@ -392,7 +404,8 @@
     // ---- 云台 ----
     // yaw 是对地角 (IMU), pitch 是编码器角, 和车回的 gimbal_yaw / gimbal_pitch 一样
     if (control) {
-      const baseYaw = online ? (st.yawT + wrap180(st.car.gimbal_yaw / 100 - st.yawT)) : null;
+      const carYaw = st.yawT + wrap180(st.car.gimbal_yaw / 100 - st.yawT); // 展开到目标附近, 能直接相减
+      const yawPrev = st.yawT, pitchPrev = st.pitchT;
       st.yawT -= mouse.dx * cfg.sens;
       st.pitchT -= mouse.dy * cfg.sens * 0.7;
       if (pad) { st.yawT -= pad.rx * 240 * dt; st.pitchT -= pad.ry * 120 * dt; if (Math.abs(pad.rx) + Math.abs(pad.ry) > 0 && src === '键鼠') src = '手柄'; }
@@ -404,8 +417,8 @@
         st.pitchT -= (cfg.padInvY ? -1 : 1) * pp.ry * cfg.padPitch * fine * dt;
         if ((pp.rx || pp.ry || turn) && src === '键鼠') src = '手柄';
       }
-      if (baseYaw !== null) st.yawT = clamp(st.yawT, baseYaw - YAW_LEAD_MAX, baseYaw + YAW_LEAD_MAX);
-      st.pitchT = clamp(st.pitchT, PITCH_MIN, PITCH_MAX);
+      st.yawT = limitLead(st.yawT, yawPrev, carYaw, YAW_LEAD_MAX);
+      st.pitchT = limitLead(st.pitchT, pitchPrev, st.car.gimbal_pitch / 100, PITCH_LEAD_MAX);
     } else if (online) {
       st.yawT += wrap180(st.car.gimbal_yaw / 100 - st.yawT);
       st.pitchT = st.car.gimbal_pitch / 100;
@@ -720,7 +733,7 @@
     g.font = '600 12px ' + mono; g.fillStyle = '#fff'; g.textAlign = 'center';
     g.fillText(comp.toFixed(1) + '°', W / 2, ty + 58);
 
-    // ---- 右侧 pitch 梯 (编码器角): 红线是软限位, 空心三角是目标 ----
+    // ---- 右侧 pitch 梯 (编码器角): 空心三角是目标 ----
     const pitch = online ? st.car.gimbal_pitch / 100 : 0;
     const lx = W - 46, lcy = H / 2, lh = ladderHeight(H);
     const ly = (d) => lcy - (d - pitch) * (lh / 60);
@@ -733,8 +746,6 @@
       g.beginPath(); g.moveTo(lx - 12, y); g.lineTo(lx - (d % 10 ? 6 : 0), y); g.stroke();
       if (d % 10 === 0) { g.fillStyle = 'rgba(200,220,245,.7)'; g.fillText((d > 0 ? '+' : '') + d, lx + 3, y + 3); }
     }
-    g.strokeStyle = C.bad; g.lineWidth = 2;
-    [PITCH_MIN, PITCH_MAX].forEach((d) => { g.beginPath(); g.moveTo(lx - 18, ly(d)); g.lineTo(lx + 28, ly(d)); g.stroke(); });
     if (online) {
       const yt = ly(st.pitchT);
       g.strokeStyle = C.accent; g.lineWidth = 1.5;
@@ -1079,7 +1090,7 @@
       const o = $('sel-transport').querySelector('option[value=udp]');
       o.textContent += ' (只有桌面版)';
       o.disabled = true;
-    }
+    } else window.rmUdp.onWlan(showWlan);
     window.addEventListener('gamepadconnected', (e) => logEvent('手柄已连接: ' + e.gamepad.id, 'ev-ok'));
     window.addEventListener('gamepaddisconnected', () => logEvent('手柄已断开', 'ev-warn'));
     logEvent('RM-Link 上位机启动, 按 ` 查看键位' + (cfg.scheme === 'pad' ? ' (手柄方案: 墨将 彩虹2 PRO)' : ''));

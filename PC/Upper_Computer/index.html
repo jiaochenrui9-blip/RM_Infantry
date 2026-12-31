@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RM-Link 上位机</title>
-  <link rel="stylesheet" href="css/style.css?v=1.1.0-video" />
+  <link rel="stylesheet" href="css/style.css?v=1.2.3" />
 </head>
 <body>
   <header class="topbar">
@@ -15,7 +15,7 @@
       </svg>
       <div>
         <div class="brand-name">RM<span>·</span>LINK</div>
-        <div class="brand-sub">机器人遥控上位机 v1.1</div>
+        <div class="brand-sub">机器人遥控上位机 v1.2.3</div>
       </div>
     </div>
 
@@ -26,6 +26,7 @@
       <div class="pill"><span class="k">丢包</span><b id="v-loss">--</b><em>%</em></div>
       <div class="pill"><span class="k">TX</span><b id="v-txhz">0</b><em>Hz</em></div>
       <div class="pill"><span class="k">RX</span><b id="v-rxhz">0</b><em>Hz</em></div>
+      <div class="pill" id="pill-wlan" title="无线网卡隔一阵会扫一遍别的信道, 扫的那几秒车一卡一卡。经 Wi-Fi 连树莓派时自动开低延迟, 每次停得短, 车不会卡; 断开就恢复" hidden><i class="dot"></i><span class="k">Wi-Fi</span><b id="v-wlan"></b></div>
     </div>
 
     <div class="conn">
@@ -244,7 +245,7 @@
         <div><kbd>`</kbd><span>打开/关闭本说明</span></div>
       </div>
       <p class="note">键鼠方案下的辅助手柄: 左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停</p>
-      <p class="note">车回“已使能”之前, 速度给 0、云台目标跟着车的实际角走; pitch 目标限在云台软限位 −10.8° ~ +5.8° (编码器角)。</p>
+      <p class="note">车回“已使能”之前, 速度给 0、云台目标跟着车的实际角走; pitch 限位在 C 板上, 这里的目标最多比车的实际角超前 10°。</p>
       <p class="note">浏览器默认无法拦截 <kbd>Ctrl</kbd>+<kbd>W</kbd>, 比赛操作请点右上角 ⛶ 进入全屏 (启用键盘锁定)。</p>
       <button class="btn primary" id="btn-help-close">知道了</button>
     </div>
@@ -252,11 +253,11 @@
 
   <div class="credit">Created by JJJG</div>
 
-  <script src="js/protocol.js?v=1.1.0-video"></script>
-  <script src="js/transport.js?v=1.1.0-video"></script>
-  <script src="js/input.js?v=1.1.0-video"></script>
-  <script src="js/gamepad.js?v=1.1.0-video"></script>
-  <script src="js/video.js?v=1.1.0-video"></script>
-  <script src="js/app.js?v=1.1.0-video"></script>
+  <script src="js/protocol.js?v=1.2.3"></script>
+  <script src="js/transport.js?v=1.2.3"></script>
+  <script src="js/input.js?v=1.2.3"></script>
+  <script src="js/gamepad.js?v=1.2.3"></script>
+  <script src="js/video.js?v=1.2.3"></script>
+  <script src="js/app.js?v=1.2.3"></script>
 </body>
 </html>

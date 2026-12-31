@@ -11,7 +11,7 @@ PC (桌面版)             ═══════════════ UDP (Wi
 
 ## 运行
 
-**桌面版 (推荐)**：双击 `dist/RM-Link-1.1.0-portable.exe`，免安装、可离线；`dist/RM-Link-1.1.0-setup.exe` 是安装包。`dist/` 里的 `RM-Link-1.0.0-portable.exe` 是旧协议（6 个模式、RC_INPUT、PARAM_SET），和 C 板对不上，别用。传输方式选串口时点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。桌面版关了后台降频，窗口不在前台控制循环也照常跑。
+**桌面版 (推荐)**：双击 `dist/RM-Link-1.2.3-portable.exe`，免安装、可离线；`dist/RM-Link-1.2.3-setup.exe` 是安装包。`dist/` 里旧的别用：1.2.2 回中离得远时只转一段，1.2.1 的 pitch 上限写死在 2.7°，1.2.0 关扫描的办法挡不住卡顿、退出时还会断一下 Wi-Fi，1.1.0 什么都没做，1.0.0 是旧协议（6 个模式、RC_INPUT、PARAM_SET），和 C 板对不上。传输方式选串口时点"连接"会弹出串口选择框；F11 全屏，F12 开发者工具。桌面版关了后台降频，窗口不在前台控制循环也照常跑。
 
 重新打包 exe（要联网；在 Windows 上执行同时得到便携版和安装包）：
 
@@ -33,14 +33,14 @@ npm run dist:win
 
 两块 ESP32 换成一台树莓派：Pi 上的 `pi_bridge`（`Wireless/Pi_Bridge`）在 UDP 和 C 板的 USB 虚拟串口（micro USB 口）之间按帧透传。固件要带 `Shared/Link/pc_link_usb`。
 
-1. 树莓派和电脑连同一个局域网（现在是小主机开的 FeixueAP），或者让树莓派自己开 5 GHz 热点给电脑连（`Wireless/Pi_Bridge/tools/pi5_hotspot.sh`，用法在脚本开头，下面的主机名改填 `10.44.0.1`）；用**能传数据的** micro USB 线接树莓派的 USB 口和 C 板。
-2. 在树莓派上启动桥（脚本会先停掉上次没收尾的旧桥、关掉蓝牙：它和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开）：
+1. 电脑连树莓派自己开的 5 GHz 热点 `RM-PI5`，主机名用默认的 `ywt-desktop` 就行（解析不了再填 `10.44.0.1`）。热点用 `Wireless/Pi_Bridge/tools/pi5_hotspot.sh` 建一次（用法在脚本开头，`keep` 设成开机自动开）；不开热点就让树莓派和电脑连同一个局域网，主机名一样。再用**能传数据的** micro USB 线接树莓派的 USB 口和 C 板。
+2. 在树莓派上启动桥。装一次开机自启，以后树莓派上电桥就在跑（不用 sudo，取消把 `install` 换成 `remove`）：
 
    ```bash
-   sh ~/RM_Infantry/Wireless/Pi_Bridge/tools/pi_bridge_usb.sh
+   sh ~/RM_Infantry/Wireless/Pi_Bridge/tools/pi_bridge_usb.sh install
    ```
 
-   一直停在「等 C 板的虚拟串口」就换一根确定能传数据的线、插到底：只能充电的线什么都认不到。
+   没装就每次手动起：同一条命令去掉 `install`（装了以后这么运行只是看桥的输出）。脚本起桥前会停掉上次没收尾的旧桥、关掉蓝牙：它和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开。一直停在「等 C 板的虚拟串口」就换一根确定能传数据的线、插到底：只能充电的线什么都认不到。
 
 3. 上位机传输方式选 **UDP → 树莓派**，主机名默认 `ywt-desktop`、端口默认 9000（和 `pi_bridge` 的一样），点连接。
 
@@ -49,6 +49,12 @@ npm run dist:win
 - 经树莓派没有 `LINK_STATUS`，顶栏的 RSSI、丢包两格收起来；在线看 `CAR_STATUS`，往返时间看 C 板回的心跳。
 - `pi_bridge` 没开、网络不通都**不报错**，只显示"车辆离线"；恢复以后不用重连，自己接上。
 - 两台电脑同时连时，回包跟着最后发包的那台走，会来回跳。
+
+**Wi-Fi 低延迟自动打开。** 无线网卡隔一阵会扫一遍别的信道，平时每次离开热点约 0.12 s，连着几秒；控制帧间隔超过 100 ms 整车就无力一下，开车时一卡一卡。所以经 Wi-Fi 连上树莓派时，RM-Link 会让这块网卡进 Windows 自带的流媒体模式，每次只离开约 0.05 s。不用管理员权限，不改系统设置，断开或退出 RM-Link 就恢复。
+
+- 顶栏「Wi-Fi」那一格：「低延迟」是开着，「普通」是没开上（Wi-Fi 断了，或者网卡不支持）。走网线时不出现。
+- Wi-Fi 断了再连回来，2 s 内自己重新打开。
+- 只在 Intel AX203 上测过，别的网卡管不管用没试。
 
 ## 操作 (按 ` 键查看)
 
@@ -65,7 +71,7 @@ npm run dist:win
 手柄（键鼠方案下的辅助手柄）：左摇杆平移 · 右摇杆云台 · RT 开火 · A 摩擦轮 · Y 小陀螺 · X 切模式 · Start 回到上次的模式 · Back 急停。
 
 - 车回"已使能"之前，速度给 0、云台目标跟着车回的实际角走，车一进闭环不跳。车没进选的模式时画面上会出横幅写原因（IMU 没好、急停锁着、云台锁住要先按 V、电机离线）。
-- pitch 目标限在 −10.8° ~ +5.8°（`app.js` 的 `PITCH_MIN` / `PITCH_MAX`），是 Gimbal_test_JM `gimbal_config.h` 里的软限位（编码器角）；接别的云台工程要跟着改。
+- pitch 限位只在 C 板上（云台工程的 `gimbal_config.h`），改限位、换云台工程都不用动上位机。上位机只限目标比车的实际角超前多少（`app.js` 的 `PITCH_LEAD_MAX` 10°、`YAW_LEAD_MAX` 60°），所以推过限位以后往回拉最多空走 10°。超前量只限鼠标、摇杆推出去的量，回中（B）不受限。
 - 比赛操作建议点右上 ⛶ 全屏——启用键盘锁定后 `Ctrl+W` 不会关掉页面。
 
 ## 手柄方案 (墨将 彩虹2 PRO)
@@ -101,11 +107,12 @@ index.html, css/, js/
   gamepad.js      手柄方案: 彩虹2 PRO (XInput) 归一化 + 按键事件
   app.js          控制解算 / 收发调度 / 渲染
 docs/PROTOCOL.md  协议文档
-electron/         桌面版外壳 (UDP 在 main.js 里收发, preload.js 交给页面)
+electron/         桌面版外壳 (UDP 在 main.js 里收发, preload.js 交给页面; wlan.js + wlan_stream.ps1 开 Wi-Fi 低延迟)
 firmware/         旧的 Arduino 版两块 ESP32 固件 (v1.0 协议), 已被 Wireless/ESP-NOW 取代, 不再用
 tests/
   protocol.test.js            node tests/protocol.test.js
   gamepad.test.js             node tests/gamepad.test.js (手柄层, 假手柄对象)
+  wlan.test.js                node tests/wlan.test.js (Wi-Fi 低延迟的主进程半边, 假助手, 不碰网卡)
   c_vectors.c                 链接 C 板的 Shared/Link/pc_link.c, 和 JS 比逐字节打包、解析
   compile_firmware.sh         旧 firmware/ 的语法检查
 ```

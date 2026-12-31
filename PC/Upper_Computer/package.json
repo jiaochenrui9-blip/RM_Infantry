@@ -1,14 +1,14 @@
 {
   "name": "rm-link",
   "productName": "RM-Link",
-  "version": "1.1.0",
+  "version": "1.2.3",
   "description": "RM-Link 机器人遥控上位机",
   "author": "JJJG",
   "license": "UNLICENSED",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/protocol.test.js && node tests/gamepad.test.js",
+    "test": "node tests/protocol.test.js && node tests/gamepad.test.js && node tests/wlan.test.js",
     "dist:win": "electron-builder --win portable nsis --x64"
   },
   "build": {
@@ -25,10 +25,15 @@
       "js/**",
       "electron/main.js",
       "electron/preload.js",
+      "electron/wlan.js",
+      "electron/wlan_stream.ps1",
       "electron/build/icon.png",
       "package.json"
     ],
     "asar": true,
+    "asarUnpack": [
+      "electron/wlan_stream.ps1"
+    ],
     "win": {
       "icon": "electron/build/icon.ico",
       "artifactName": "RM-Link-${version}-${arch}-${target}.${ext}"
