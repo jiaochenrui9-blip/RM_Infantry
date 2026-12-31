@@ -1,0 +1,1 @@
+elapsed_s,wall_time,channel,peer_online,rssi_dbm,tx_ok,tx_fail,rx_count,bridge_loss_pct,car_alive,car_state,rtt_ms,wave_hz,wave_loss_pct,rx_ok,rx_err,wave_gap_max_ms_since_last

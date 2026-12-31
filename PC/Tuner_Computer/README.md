@@ -68,12 +68,13 @@ python C:\Project\RM_Infantry\PC\Tuner_Computer\tuner\identify.py "C:\Project\RM
 
 两块 ESP32 换成树莓派上的 `pi_bridge`（`Wireless/Pi_Bridge`），树莓派直接接 C 板自带的 micro USB 口（虚拟串口），固件要带 `Shared/Link/pc_link_usb`。它和 J30 上的 ESP32 是两条路，固件两边都收、回帧两边都发，别同时从两边控车（指令进的是同一处，会互相盖掉）。
 
-1. 树莓派和电脑连同一个局域网，或者让树莓派自己开 5 GHz 热点给电脑连（`Wireless/Pi_Bridge/tools/pi5_hotspot.sh`，用法在脚本开头，下面的主机名改填 `10.44.0.1`）；用**能传数据的** micro USB 线接树莓派的 USB 口和 C 板。
-2. 在树莓派上启动桥（脚本会先关掉蓝牙：它和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开）：
+1. 电脑连树莓派自己开的 5 GHz 热点 `RM-PI5`，主机名用默认的 `ywt-desktop` 就行（解析不了再填 `10.44.0.1`）。热点用 `Wireless/Pi_Bridge/tools/pi5_hotspot.sh` 建一次（用法在脚本开头，`keep` 设成开机自动开）；不开热点就让树莓派和电脑连同一个局域网，主机名一样。再用**能传数据的** micro USB 线接树莓派的 USB 口和 C 板。
+2. 在树莓派上启动桥。装一次开机自启，以后树莓派上电桥就在跑（装和取消都不用 sudo，取消把 `install` 换成 `remove`）：
    ```bash
-   sh ~/RM_Infantry/Wireless/Pi_Bridge/tools/pi_bridge_usb.sh
+   sh ~/RM_Infantry/Wireless/Pi_Bridge/tools/pi_bridge_usb.sh install
    ```
-   脚本先停掉上次没收尾的旧桥（所以再开一个会顶掉前一个），找到 C 板的虚拟串口就起 `pi_bridge`（端口 9000）；C 板复位、烧录时串口会消失一下，回来后它自己再起。一直停在「等 C 板的虚拟串口」就换一根确定能传数据的线、插到底：只能充电的线什么都认不到（`lsusb` 里没有 `0483:5740`）。
+   没装就每次手动起：同一条命令去掉 `install`。装了以后这么运行只是看桥的输出，Ctrl+C 退出查看，桥照跑。
+   脚本起桥前会关掉蓝牙（它和 Wi-Fi 共用天线，开着时包会成串到；重启后蓝牙会自己打开），停掉上次没收尾的旧桥（所以手动再开一个会顶掉前一个）；找到 C 板的虚拟串口就起 `pi_bridge`（端口 9000），C 板复位、烧录时串口会消失一下，回来后它自己再起。一直停在「等 C 板的虚拟串口」就换一根确定能传数据的线、插到底：只能充电的线什么都认不到（`lsusb` 里没有 `0483:5740`）。
 3. RM-Tuner 的端口选「树莓派（UDP）」，主机名默认 `ywt-desktop`、端口默认 9000（和 `pi_bridge` 的一样），点「连接」。之后和走 ESP32 一样。
 
 - **别和 RM-Link 同时经树莓派连**：`pi_bridge` 只回给最后一个发来包的程序，两个一起开回包会来回跳；RM-Link 的控制帧一到，调参还会退回无力。

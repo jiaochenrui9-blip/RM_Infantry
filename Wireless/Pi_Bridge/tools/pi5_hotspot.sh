@@ -46,7 +46,8 @@ start)
     echo "现在在电脑的 Wi-Fi 列表里连 $SSID，填刚才的密码。3 分钟内没连上，树莓派自己回到 $old。"
     ;;
 keep)
-    nmcli connection modify "$CON" connection.autoconnect yes connection.autoconnect-priority 10
+    # 优先级要高过别的自动连接（默认 0），开机才会选热点；热点起不来时 NetworkManager 还会去连别的
+    nmcli connection modify "$CON" connection.autoconnect yes connection.autoconnect-priority 100
     echo "以后开机自动开热点 $SSID"
     ;;
 remove)

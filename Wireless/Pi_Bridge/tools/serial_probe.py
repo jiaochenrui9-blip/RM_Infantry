@@ -2,8 +2,8 @@
 """
 在树莓派上不经 pi_bridge 直接读写 C 板的串口（USB 虚拟串口，或 CH340），看两个方向通不通、丢不丢字节。
 
-先只听 1.5 s（只有 CAR_STATUS，约 580 B/s），再每 100 ms 发一帧心跳、开 IMU 波形 6 s（约 9.5 KB/s，
-每秒 50 个 177 字节的波形帧），最后停波形。只发心跳和开 / 停波形，不使能云台。
+先只听 1.5 s（只有 CAR_STATUS，约 580 B/s），再每 100 ms 发一帧心跳、开 IMU 波形 6 s（约 18.5 KB/s，
+每秒 100 个 177 字节的波形帧），最后停波形。只发心跳和开 / 停波形，不使能云台。
 顺带看 IMU 在不在更新：角速度带噪声，一直是同一个值就是采样停了（上电后升温、标定的半分钟里也不动）。
 C 板要烧带 App/tuner 的固件（Gimbal_test_JM）才有波形。
 
@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "..", "PC", "Tuner_Computer", "tuner")]
 import protocol as P  # noqa: E402
 
-WAVE_HZ = 50
+WAVE_HZ = 100               # 每秒几个波形帧
 WAVE_GROUP_IMU = 4          # 通道 5 是 yaw 角速度
 
 
