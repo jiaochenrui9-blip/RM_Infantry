@@ -47,7 +47,7 @@ RM_Infantry/
 │   └── CarSim/                 ← 整车：云台板 + 底盘板真代码 + 整车模型，测各模式的配合（见其 README）
 ├── Wireless/                   ← 车和电脑之间的无线桥
 │   ├── ESP-NOW/                ← 一对经典 ESP32 的无线串口（IDF 6.0.1，一个工程两种角色：桥端插电脑、车端接 C 板），见其 notes.md
-│   └── Pi_Bridge/              ← Muse Pi Pro 当无线桥（ESP-NOW 之外的另一个选项：UDP ⇄ CH340 ⇄ C 板；Linux C，推到板子上编译运行），进度见其 notes.md
+│   └── Pi_Bridge/              ← 树莓派 5 当无线桥（ESP-NOW 之外的另一个选项：UDP ⇄ USB 虚拟串口 ⇄ C 板；Linux C，在树莓派上编译运行、开机自启），进度见其 notes.md
 ├── PC/                         ← 上位机
 │   ├── Upper_Computer/         ← 控制上位机 RM-Link（帧格式、命令码见 Wireless/ESP-NOW/notes.md），和固件对不上的地方见其 notes.md
 │   └── Tuner_Computer/         ← 调参上位机 RM-Tuner，C 板端是 Gimbal_test_JM 的 App/tuner（2026-12-22，在车上用过），用法见其 README
@@ -63,7 +63,7 @@ RM_Infantry/
 | BSP | 只封装 HAL 外设：can_bus；以后 USB 虚拟串口、SPI、UART、DWT | Shared/BSP |
 | Devices | 器件驱动：DJI 电机、BMI088、IST8310、RS05（2026-11-04 加；Gimbal_test_RS05 用它，Gimbal_test 编了但没调用）、JM（YHorizon-JM 驱动板原生协议，2026-12-12 加；JM_test、Chassis_JM、JM_C_ELRS、Gimbal_test_JM 在用，Gimbal_test_RS05 编了但没调用）；以后 DR16 | Shared/Devices |
 | Algorithm | 与硬件无关：PID、user_math（限幅、角度回绕、一阶低通）、Attitude（Mahony 姿态解算）；以后斜坡等 | Shared/Algorithm |
-| Link | 板间通信：帧格式、打包 / 解包。chassis_link（云台板发底盘指令、底盘板收），两块板编译同一份 | Shared/Link |
+| Link | 板间通信：帧格式、打包 / 解包。chassis_link（云台板发底盘指令、底盘板收；底盘板发自转角速度、云台板收，接收还没写），两块板编译同一份 | Shared/Link |
 | App 模块 | gimbal（Gimbal_test 已有）、chassis；以后 shoot、ins、robot_cmd | 各工程 App/ |
 | 装配层 | robot.c：持有 CAN manager、初始化各模块、1 ms 调度、CAN 接收分发 | 各工程 App/ |
 
@@ -100,6 +100,7 @@ RM_Infantry/
 | F405 CAN1（和四个 JM 同一路） | INA228 功率计（`Device_Test/Power`，旁听） | — | `0x0F0`（功率计发，DLC 8 或 2） | 只收 `0x301~0x304`、`0x4C1~0x4C4` | 固件写好、没上板（2026-12-26）；挂上去前拆掉板上的 R6（120 Ω） |
 | 云台板 CAN1（Gimbal_F405_JM、Gimbal_test_JM；和 0x110 同一路，和底盘 JM 不在一路，节点号不冲突） | YHorizon-JM ×2（云台，RS02 本体，1.8 双编码器） | 节点 2 yaw、1 pitch（2026-12-19 改，原来 yaw 1、pitch 2） | 0x302 / 0x301（反馈）、0x382 / 0x381（状态） | 0x4C2 / 0x4C1（Iq）；0x202 / 0x201 管理帧 | 代码写完，还没闭环过；底盘以后收 yaw 反馈要收 0x302 |
 | 两块板之间那路（两块板都默认 CAN1；云台板上和云台电机同一路。整车接线是 C 板 CAN1 ↔ F405 CAN2（2026-11-11 定），云台板代码就是 CAN1，F405_Project 2026-11-11 已改成 CAN2（C 板版 Chassis_test 还是 CAN1），见表下第一条） | 板间指令：云台板 → 底盘板 | — | — | 0x110，DLC 8，100 Hz（2026-11-21 从 1 kHz 降下来，见最后一节） | 代码在 Shared/Link/chassis_link。底盘板接收已写（2026-11-01）；云台板发送 `ChassisLink_SendCmd` 已写（2026-11-03，用户写第一版、Claude 按审查改好），主机测试通过，两板联调待做 |
+| 同上（板间那路） | 底盘自转角速度：底盘板 → 云台板 | — | — | `0x0A0`，DLC 2，1 kHz（约占 6%~7.5%） | Chassis_JM 已写发送（2026-12-27），云台板接收没写，没上板 |
 
 - **整车第一版接线（2026-11-11 用户定的；还没接）**：画成图了（设备级，只看链路）：[整车电源树](docs/整车电源树.svg)、[整车通讯图](docs/整车通讯图.svg)。接线、CAN 分配、电源方案改了，两张图要跟着改（SVG 是文本，坐标手写的）。
   - F405 底盘板：CAN1（CN7 / CN15，2-pin，R10 板载终端）接四个 C620，最远那个 C620 打开终端电阻；CAN2（CN8 / CN9，4-pin，R11 板载终端）接板间。和 C 板版 Chassis_test 的默认（底盘电机 CAN2、板间 CAN1）相反；2026-11-11 移植底盘程序时 F405_Project 的 robot.c 已经对调：底盘电机的 manager 用 CAN1（大疆过滤器组 0），0x110 的过滤器配到 CAN2（组 16）。CAN1 用 M2006 实际跑通过；CAN2 重焊后只验过能往总线上发（LEC 3），板间是它第一次真收（这块板在这一路上只收不发）。2026-12-04 起 CAN2 还用组 15 收 yaw RS05 的应答、自己算云台相对角（见最后一节）。
@@ -141,6 +142,7 @@ RM_Infantry/
 - JM 驱动板原生协议（驱动 `Shared/Devices/JM`：JM_test、Chassis_JM、JM_C_ELRS、Gimbal_test_JM 在用，Gimbal_test_RS05 编了没调用；见最后 JM 那节「原生备用驱动」）：
   - 标准帧，过滤器 CAN1 组 3、CAN2 组 17，收 0x300~0x3FF（反馈 `0x300+ID`、状态 `0x380+ID`；ACK `0x280+ID` 不收）。RS05_test 自己抓包用了 CAN1 组 3、4（全收），那个工程要接 jm.c 得挪开；JM_test 抓包只用组 4（全部标准数据帧）。
   - 管理帧 `0x200+ID`、广播 DISABLE `0x200` 和大疆的控制帧、反馈重叠，不能和大疆电机挂同一路（大疆的反馈会被当成管理命令，里面有写 Flash、改节点号）。节点 16 的运控 ID 是 0x110，和板间帧相同，不用。
+  - 固件的接收过滤（资料包源码 `Port/gd32f30x/can.c`，1.6 和 `JM_NewFirmware` 两份一样）：只收 `0x100` / `0x140` / `0x180` / `0x1C0` / `0x200` / `0x4C0` + 节点号、广播 `0x200`、同步帧 `0x080`；发送开着自动重发。和 JM 同一路加别的帧：挑 `0x100` 以下，避开 `0x080` 和功率计的 `0x0F0`。
   - 一个电机一问一答，每帧 111~135 bit：云台两个 1 kHz 约 44%~54%（加 100 Hz 的 0x110 约 46%~55%）；底盘四个每 1 ms 发 2 个、轮流，也是约 44%~54%。这一路要开自动重发：电机的 `0x300` 比 Iq 指令优先。
 - 发射机构（还没写；按两个 M3508 摩擦轮 + 一个 M2006 拨弹盘算：0x200 + 3 帧反馈 = 4 帧标准帧/ms，约 44%~54%）要和云台电机分在两路：和两个 GM6020 加 0x110 放同一路约 89%~108%，和两个 RS05 放同一路约 97%~118%。云台用 GM6020、或者 RS05 留在 CAN1 时，发射机构放云台板 CAN2；RS05 挪到 CAN2 时，发射机构放 CAN1（加 0x110 约 56%~68%）。2026-11-04 盘点时按上面的帧长算的，0x110 按 1 kHz；降到 100 Hz 以后，含 0x110 的两个数（89%~108%、56%~68%）各少约 10%~12%。
 
@@ -265,7 +267,9 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${SHARED_DIR}/BSP ...)
 | 2026-12-23 | `Algorithm/Attitude.c/.h` 重写：振动时不用加速度计（角速度超过 10 °/s 或加速度的模离 1 g 超过 0.1 g，连续安静 0.2 s 才用），KP 2 → 0.5，去掉 Ki、磁力计那套（`Attitude_InitializeQuaternion`、对 `IST8310.h` 的引用）和没人读的字段，`Attitude_Update` 去掉 `mag` 参数，`ATTITUDE_DATA` 改成 `q[4]、pitch_deg、yaw_deg、quiet_s`。6 个工程的 ins 各改一行调用。CMake 里还编着 `IST8310.c`，F405 板的 I2C3 还得开着。原因和上车验证见 Gimbal_test_JM/notes.md | 6 个 ARM 工程 0 警告；电脑上参数调成和旧版一样时逐步一致，合成振动下新版姿态不再跑偏；Gimbal_test_JM 已烧，上车小陀螺 pitch 不再被拉偏，yaw 肉眼看没漂（没量）；其余工程没烧 |
 | 2026-12-25 | `Link/pc_link`：拆帧状态改成调用者给的 `PcLink_Parser_t`（`PcLink_RxByte(parser, byte)`），每条路一份，`pc_link_dma.c` 跟着改；新增 `Link/pc_link_usb.c/.h`（USB CDC 收发，接树莓派，见 `Wireless/Pi_Bridge/notes.md`）。只有 Gimbal_test_JM 编了 pc_link_usb | Gimbal_test_JM、Gimbal_F405_JM ARM Debug 0 警告；`test_firmware.py` 42 项、RM-Link 协议对照通过；Gimbal_test_JM 上板经树莓派通了（直连 60 s 丢 0 帧） |
 | 2026-12-25 | `Algorithm/user_math`：加一阶低通 `Math_LowPass` 和角度用的 `Math_LowPassDeg180`（差和结果都折到 ±180°）；原来两个函数没动。Gimbal_test_JM 的 yaw 速度环反馈和 `robot_cmd.c` 的两级平滑用它 | Gimbal_test_JM、Gimbal_F405_JM、Chassis_JM ARM Debug 0 警告；`test_firmware.py` 42 项通过；Gimbal_test_JM 已烧、上车量过，另外两个不用重烧 |
+| 2026-12-25 | 新增 `Devices/JM/jm_motion.c/.h`：运控版驱动（`0x100+ID` 运控、`0x180+ID` 增益），接口前缀 `JM_Motion_`；问状态、清故障那套照 jm.c 另有一份，`jm.c` 没动。只有双臂工程（`C:\Project\RM_Reinstall\ARM`）用它，双臂的控制代码已经改成运控，不再编 `jm.c`、`PID.c` | ARM Debug 0 警告，单独加 `-Wextra -Wshadow -Wconversion -Wdouble-promotion` 编也是 0；电脑上对 1.8 原样的 `comm.c` 40 项全过（`%TEMP%\jm_motion_sim`）；接上双臂控制代码和模拟电机，行为用例 48 项、脚本各场景全过（`%TEMP%\arm_motion_test`）；没上板 |
 | 2026-12-26 | 删 `BSP/i2c_bus.c/.h`：功率计重写后直接用 HAL 的寄存器读写，没有别的工程在用 | `Device_Test/Power` ARM Debug 0 警告；其他工程的 CMake 没有编它 |
+| 2026-12-27 | `Link/chassis_link` 加底盘板 → 云台板的自转角速度帧 `0x0A0`：`ChassisLink_SendGyro` 写好，云台板用的 `GyroInit` / `ProcessGyroFrame` / `GetGyro` 只有声明。`BSP/can_bus.h` 只改过滤器分组的注释 | Chassis_JM、Gimbal_test_JM、Gimbal_F405_JM ARM Debug 0 警告，云台固件里没链进新代码；电脑上核过发出的字节；没上板 |
 
 ## 8. 还没做的（2026-11-04 盘点：机械没好，暂时上不了车）
 
@@ -1143,3 +1147,12 @@ rs05 镜像用不了时的退路：`Shared/Devices/JM/jm.c/.h`，用法和 RS05 
 - 已验证：ARM Debug 0 警告；电脑上拿原样的代码喂假帧、假寄存器值跑过。没上板。
 - 对外接口：`0x0F0` 帧格式见 `Device_Test/Power/App/meter_config.h`。F405 要在 CAN1 收 `0x0F0`、从 CAN2 原样转发（还没写）。
 - 注意事项：分流电阻实物是 2 mΩ（原理图标的 1 mΩ 是错的）；板上 R6 是焊死的 120 Ω 终端，挂底盘总线前要拆；VIN 上的 4.7 µF 只有 25 V，接 24 V 电池前要换。
+
+## 2026-12-27 JM 整车与 YLING 哨兵电控对照
+
+- 当前进度：按本机 8363a2d 加工作区改动，核对 Gimbal_test_JM、Chassis_JM 和 YLING-O1 的 Sentry_Chassis（93ca396）、Gimbal_Main_Controller（cc930ab，协议匹配的配套参考）。未改固件。
+- 已验证：四个 ARM Debug 工程编译链接 0 警告。RM-Tuner 的 Python 测试 70 项、前端响应分析 5 项通过。另在主机用原 chassis_link.c、Infantry_Chassis.c、jm.c 等和模拟反馈验证下述恢复条件。
+- 未验证：未烧录，未实测断链后电机动作，两车没有同工况性能数据。
+- 对外接口：0x110 仍为 10 ms 一帧。F405 旁听 Yaw，四轮故障锁未回传给云台，PC 状态帧的电机掉线标志只看云台和发射。
+- 注意事项和踩过的坑：跟随时一轮反馈过期会锁四轮，单独恢复轮反馈不解锁。板间断链超过 50 ms 时 ChassisLink_GetCmd 生成 RELAX，Chassis_ModeUpdate 据此清锁。模拟中最后一帧在 110 ms，162 ms 清锁仍无力，180 ms 四轮在线并收到 FOLLOW 后四个 enable 恢复为 1，全程没有显式发送 RELAX。
+- 下一步：确定故障恢复是否需要主动确认，补底盘回归用例。对方跟随模式用底盘 Gyro_Z 修正角速度，是否需要引入先看本车目标与实测转速差。
