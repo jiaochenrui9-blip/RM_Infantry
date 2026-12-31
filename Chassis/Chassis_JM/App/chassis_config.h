@@ -52,7 +52,7 @@
 #define CHASSIS_SPIN_DPS           200.0f
 
 /* 加速度限制：平移 m/s²（按速度向量的长度限），旋转 度/s²。 */
-#define CHASSIS_ACCEL_MPS2         5.0f
+#define CHASSIS_ACCEL_MPS2         3.0f
 #define CHASSIS_WZ_ACCEL_DPS2      720.0f
 
 /* 功率模型：P = P0 + Σ(KT·I·ω + K2·I² + K1·|ω|)。P 是底盘总输入功率（W），I 是 Iq（A），ω 是输出轴转速（rad/s）。

@@ -3,7 +3,6 @@
 #include "main.h"
 #include "can.h"
 #include "spi.h"
-#include "tim.h"
 
 #include "can_bus.h"
 #include "jm.h"
@@ -23,7 +22,8 @@
 /* 每路 CAN 只能有一个 manager，这路上的所有电机都注册进来（见根目录 notes.md 第 2 节）。 */
 static JM_Manager_t robot_can1;
 /* CAN2 是两块板之间那路，云台的 yaw JM 也在上面，由云台板控制。这块板只收它的反馈和状态，自己算云台相对角：
-   只收不发，不调 JM_Manager_SendAll(&robot_can2)，不然就和云台板抢着给 yaw 发指令了 */
+   对 yaw 只收不发，不调 JM_Manager_SendAll(&robot_can2)，不然就和云台板抢着给 yaw 发指令了。
+   这块板往这路上只发底盘自转角速度那一帧（chassis_link） */
 static JM_Manager_t robot_can2;
 static JM_Motor_t robot_yaw;
 
@@ -51,10 +51,9 @@ void Robot_Init(void)
         Error_Handler();
     }
 
-    /* IMU：初始化 BMI088（约 85 ms）、启动加热 PWM（TIM3_CH3）。这块板不恒温：ins_config.h 里加热 PI 是 0，占空比一直是 0；
-       也不等到温，上电就标定零偏和初始姿态（约 5 s），标定期间整车别动。
-       底盘现在不用它的结果，失败也不影响底盘，原因看 ins.c 里的 ins_init_status（BMI088_Status_t）。 */
-    (void)INS_Init(&hspi1, &htim3);
+    /* IMU：初始化 BMI088（约 85 ms）。上电标定陀螺零偏（约 5 s），期间整车静止，动了从头来。
+       底盘控制不用它，失败只是发不出角速度（云台板按超时处理），原因看 ins.c 里的 ins_init_status（BMI088_Status_t）。 */
+    (void)INS_Init(&hspi1);
 
     /* JM_Manager_Start 给 CAN1 配组 3、给 CAN2 配组 17（均收 0x300~0x3FF：JM 的反馈和状态）并启动两路 CAN；
        CAN2 另有组 16 收 0x110 板间指令，驱动按节点号只认云台 yaw */
@@ -79,7 +78,7 @@ void Robot_Loop(void)
     }
     robot_last_tick = now;
 
-    /* 0. 传感器：IMU 采样和姿态解算。底盘控制还没用它，只在第 4 步经 USB 发 yaw 角速度 */
+    /* 0. 传感器：IMU 采样，得底盘自转角速度。第 3 步发给云台板，第 4 步经 USB 发波形 */
     INS_Update(now);
     INS_GetFeedback(&imu);
 
@@ -103,8 +102,13 @@ void Robot_Loop(void)
     }
 
     /* 3. 发送：所有模块算完后，底盘电机所在的 CAN1 每 1 ms 发一次：每次轮流给 2 个电机各发一帧（jm.h 的 JM_SEND_PER_CALL），
-          每个电机 2 ms 一帧，发的是 Chassis_Update 最近一次给的电流；降到 2 ms 的话每个电机就成了 4 ms 一帧。CAN2 不发 */
+          每个电机 2 ms 一帧，发的是 Chassis_Update 最近一次给的电流；降到 2 ms 的话每个电机就成了 4 ms 一帧。
+          CAN2 上每 1 ms 发一帧底盘角速度给云台板，IMU 没好就不发 */
     (void)JM_Manager_SendAll(&robot_can1);
+    if (imu.valid != 0U)
+    {
+        (void)ChassisLink_SendGyro(&hcan2, imu.yaw_rate_dps);
+    }
 
     /* 4. 调试：USB 虚拟串口每 20 ms 发一次 yaw 角速度（VOFA） */
     Usb_SendGyro(&imu);

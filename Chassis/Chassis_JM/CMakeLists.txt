@@ -65,16 +65,14 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/USB/USB.c
 
     # 底盘用到的公共代码：板间通信（和云台板共用一份）、JM 原生协议驱动（CAN1 控 4 轮 + CAN2 只收云台 yaw 反馈）、PID、限幅；
-    # 第二版板子上的 IMU（BMI088 + 姿态解算，Attitude 引用了 IST8310，所以一起编）和 USB 波形
+    # 第二版板子上的 IMU（BMI088）和 USB 波形
     ${SHARED_DIR}/Link/chassis_link.c
     ${SHARED_DIR}/Devices/JM/jm.c
     ${SHARED_DIR}/Algorithm/PID.c
     ${SHARED_DIR}/Algorithm/user_math.c
     ${SHARED_DIR}/BSP/can_bus.c
     ${SHARED_DIR}/BSP/vofa.c
-    ${SHARED_DIR}/Algorithm/Attitude.c
     ${SHARED_DIR}/Devices/BMI088/BMI088.c
-    ${SHARED_DIR}/Devices/IST8310/IST8310.c
 )
 
 # Add include paths
@@ -85,7 +83,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
     ${SHARED_DIR}/Link
     ${SHARED_DIR}/Devices/BMI088
-    ${SHARED_DIR}/Devices/IST8310
     ${SHARED_DIR}/Devices/JM
     ${SHARED_DIR}/Algorithm
     ${SHARED_DIR}/BSP

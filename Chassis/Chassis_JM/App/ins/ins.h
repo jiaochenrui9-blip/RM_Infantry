@@ -5,25 +5,19 @@
 #include "main.h"
 
 /*
- * 惯导模块：BMI088 采样 → 乘安装矩阵转到底盘坐标系 → Mahony 姿态解算。
- * 输出按全车约定：yaw 俯视逆时针为正，pitch 抬头为正；单位 deg、dps。
+ * 惯导模块：BMI088 采样 → 上电静止时标出陀螺零偏 → 底盘自转角速度。
+ * 板子不恒温，零偏会随温度慢慢变。
  */
 typedef struct
 {
-    uint8_t valid;              /* 1：初始化成功、到温后标定完、最近 10 ms 内有新样本 */
-    float yaw_deg;              /* -180~180。没有磁力计：以上电朝向为 0，会漂 */
-    float pitch_deg;            /* 抬头为正 */
-    float yaw_rate_dps;         /* 绕竖直轴的角速度，俯视逆时针为正 */
-    float pitch_rate_dps;       /* 绕底盘 y 轴的角速度，抬头为正 */
+    uint8_t valid;              /* 1：初始化成功、标定完、最近 10 ms 内有新样本 */
+    float yaw_rate_dps;         /* 绕底盘 z 轴的角速度，俯视逆时针为正 */
 } InsFeedback_t;
 
-/* 初始化 BMI088（阻塞约 85 ms），成功后启动加热 PWM（占空比 0）。返回 BMI088_Status_t，0 为成功；
-   失败时不加热、valid 一直为 0，底盘照常用。htim 传加热电阻那路 PWM（这块板 TIM3，用通道 3）。 */
-uint8_t INS_Init(SPI_HandleTypeDef *hspi, TIM_HandleTypeDef *htim);
-/* 每 1 ms 调一次：处理上个周期 DMA 读回的样本、用它带的温度更新加热占空比，再启动下一次采样；
-   超过 10 ms 没有新样本就关加热、valid 变 0。
-   上电后先升温（要接 24 V）；温度在目标 ±0.25 ℃ 内连续 5000 个样本（约 5 s，期间整车静止）才标定好零偏和初始姿态。
-   上电 INS_HEAT_TIMEOUT_MS 后还没到温（比如没接 24 V），就不管温度直接标定。标定完不再看温度。 */
+/* 初始化 BMI088（阻塞约 85 ms）。返回 BMI088_Status_t，0 为成功；失败时 valid 一直为 0，底盘照常用。 */
+uint8_t INS_Init(SPI_HandleTypeDef *hspi);
+/* 每 1 ms 调一次：处理上个周期 DMA 读回的样本，再启动下一次采样；超过 10 ms 没有新样本 valid 变 0。
+   上电后连续 5000 个静止样本（约 5 s）的平均角速度当零偏，期间动了就从头来，没有超时：一直在动 valid 就一直是 0。 */
 void INS_Update(uint32_t now_tick);
 void INS_GetFeedback(InsFeedback_t *feedback);
 

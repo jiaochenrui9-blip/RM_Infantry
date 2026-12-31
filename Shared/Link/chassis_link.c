@@ -86,6 +86,19 @@ void ChassisLink_GetCmd(uint32_t now_tick, ChassisCmd_t *cmd)
     cmd->gimbal_yaw_rel_deg = (float)ChassisLink_ReadS16(&data[6]) * 0.01f;
 }
 
+HAL_StatusTypeDef ChassisLink_SendGyro(CAN_HandleTypeDef *hcan, float wz_dps)
+{
+    uint8_t data[2];
+
+    if (hcan == NULL)
+    {
+        return HAL_ERROR;
+    }
+
+    ChassisLink_WriteS16(data, (int16_t)roundf(Math_Clamp(wz_dps * 10.0f, -32768.0f, 32767.0f)));  /* 0.1 °/s */
+    return CAN_Bus_SendStdData(hcan, CHASSIS_LINK_GYRO_ID, data, sizeof(data));
+}
+
 /* 按文件开头的帧格式打包，8 个字节都在这里写。 */
 static void ChassisLink_BuildFrame(uint8_t data[8], const ChassisCmd_t *cmd)
 {
