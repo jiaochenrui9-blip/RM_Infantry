@@ -22,6 +22,18 @@ const ICON = {
 const MODES = [[0, "无力"], [1, "编码器"], [2, "IMU"]];
 const KINDS = [[1, "阶跃"], [2, "方波"], [3, "正弦"]];
 const SPANS = [[1000, "1 s"], [2000, "2 s"], [5000, "5 s"], [10000, "10 s"], [30000, "30 s"]];
+const LABS = [["excite", "激励测试"], ["measure", "测惯量 / 重力"]];
+const MS_AXES = [["both", "两个轴"], ["yaw", "Yaw"], ["pitch", "Pitch"]];
+const AXIS_NAME = { yaw: "Yaw", pitch: "Pitch" };
+// 测量结果表：轴、结果里的键、名字、参数 ID、能不能写、默认勾不勾。摩擦只给看
+const MSR_ROWS = [
+  ["yaw", "J", "Yaw 惯量 J", 0x0107, true, true],
+  ["yaw", "friction", "Yaw 库仑摩擦 A", 0x0108, false],
+  ["yaw", "viscous", "Yaw 粘滞 A/dps", 0x0109, false],
+  ["pitch", "gravity", "Pitch 重力 A", 0x0207, true, true],
+  ["pitch", "J", "Pitch 惯量 J", 0x0208, true, false],
+  ["pitch", "friction", "Pitch 库仑摩擦 A", 0x020C, false],
+];
 const HINTS = {
   1: "阶跃：指令在当前值上加幅值，保持“时长”后回到原值；按第一个跳变分析",
   2: "方波：指令在当前值 ± 幅值之间切换；按第一个跳变分析",
@@ -34,6 +46,8 @@ const S = {
   rows: new Map(), tab: store.get("tab", "yaw"),
   group: store.get("group", 0), axis: store.get("axis", 0), kind: store.get("kind", 1),
   link: null, test: null, lastTest: null, sweep: [], req: 1, logs: [], chips: [],
+  lab: store.get("lab", "excite"), msAxes: store.get("msAxes", "both"),
+  ms: { msg: null, pick: {} },         // 最近一条测量消息；结果表里勾了哪些、填的数
 };
 
 const scope = new Scope($("scope"), $("tip"));
@@ -58,6 +72,7 @@ const isDirty = (r) => r.staged !== null && !eq(r.staged, r.car);
 const isLocked = (r) => !!r.p.lock && !r.unlocked;
 const isFrozen = (r) => isLocked(r) || r.state === "missing";      // 改不了：锁着，或者车端没有这个参数
 const testActive = () => S.test?.state === "running" || S.test?.state === "sent";
+const measuring = () => S.ms.msg?.state === "running";
 const groupTitle = (key) => S.meta.groups.find((g) => g[0] === key)?.[1] ?? key;
 const label = (r) => `${groupTitle(r.p.group)} · ${r.p.sub} ${r.p.name}`;
 const stamp = () => {
@@ -146,6 +161,7 @@ function onMessage(m) {
     case "link": onLink(m); break;
     case "param": onParam(m); break;
     case "ack": onAck(m); break;
+    case "measure": onMeasure(m); break;
     case "guard": onGuard(m); break;
     case "notice": notice(m.title, m.text); break;
     case "defines": $("diff-code").textContent = m.text || "（没有选中的参数）"; break;
@@ -175,11 +191,14 @@ function onHello(m) {
   seg($("span-tabs"), SPANS, scope.span, (ms) => { scope.setSpan(Number(ms)); store.set("span", Number(ms)); });
   seg($("ex-axis"), m.excite_axes.map((a) => [a.id, a.name]), S.axis, (id) => selectAxis(Number(id), true));
   seg($("ex-kind"), KINDS, S.kind, (k) => selectKind(Number(k)));
+  seg($("lab-tabs"), LABS, S.lab, selectLab);
+  seg($("ms-axes"), MS_AXES, S.msAxes, (v) => { S.msAxes = v; store.set("msAxes", v); markSeg($("ms-axes"), v); });
   $("ex-freq").value = store.get("freq", 1);
   $("ex-dur").value = store.get("dur", 2000);
   selectGroup(S.group, false);
   selectAxis(S.axis, false);
   selectKind(S.kind);
+  selectLab(S.lab);
   renderParams();
   log("info", `参数的 config.h 值来自${m.config_source}`);
 }
@@ -331,6 +350,7 @@ function commit(row) {
   clearTimeout(row.timer);
   if (row.invalid || row.staged === null || isFrozen(row)) return;
   if (!S.connected) { log("warn", "还没连接，改动先留在界面上（橙色）"); return; }
+  if (measuring()) { log("warn", "正在测量，改动先留在界面上（橙色），测完再下发"); return; }
   if (!isDirty(row)) { row.staged = null; paintRow(row); updateFoot(); return; }
   row.state = "pending";
   send({ t: "param", id: row.p.pid, value: row.staged });
@@ -371,6 +391,7 @@ function onParam(m) {
   paintRow(row);
   updateFoot();
   if (m.id === 0x0303 || m.id === 0x0304) updateHint();
+  paintMeasureCar(m.id);
   if ($("diff-dialog").open) fillDiff();
 }
 
@@ -395,6 +416,7 @@ function updateFoot() {
 // ---------------------------------------------------------------- 示波器、图例
 
 function selectGroup(gid, sendCmd = true) {
+  if (sendCmd && measuring()) { log("warn", "正在测量，先点「取消」"); return; }
   const g = S.meta.wave_groups.find((x) => x.id === gid) ?? S.meta.wave_groups[0];
   S.group = g.id;
   S.waveErr = "";
@@ -510,6 +532,7 @@ function limitProblem(ax, amp) {
 
 function sendExcite() {
   if (!S.connected) { exStatus("还没连接", true); return; }
+  if (measuring()) { exStatus("正在测量", true); return; }
   if (S.estop) { exStatus("急停中，先解除急停", true); return; }
   const ax = S.meta.excite_axes.find((a) => a.id === S.axis);
   const amp = Number($("ex-amp").value), freq = Number($("ex-freq").value), dur = Math.round(Number($("ex-dur").value));
@@ -653,6 +676,162 @@ function renderSweep() {
   }
 }
 
+// ---------------------------------------------------------------- 测惯量 / 重力
+
+function selectLab(v) {
+  S.lab = v;
+  store.set("lab", v);
+  markSeg($("lab-tabs"), v);
+  const measure = v === "measure";
+  $("ex-pane").hidden = $("res-pane").hidden = measure;
+  $("ms-pane").hidden = $("msr-pane").hidden = !measure;
+  document.querySelector(".work").classList.toggle("measuring", measure);
+  renderMeasure();
+}
+
+async function startMeasure() {
+  if (measuring()) { send({ t: "measure_cancel" }); return; }
+  const axes = S.msAxes === "both" ? ["pitch", "yaw"] : [S.msAxes];
+  const moves = [axes.includes("yaw") ? "yaw 左右转 160°" : "", axes.includes("pitch") ? "pitch 抬起来上下动 8°" : ""];
+  const ok = await confirmDlg("开始测量？",
+    `云台会自己使能：${moves.filter(Boolean).join("，")}，约 ${axes.length * 18 + 4} s。周围清开、线别缠住，随时按 Esc 急停。`, "开始");
+  if (!ok || !S.connected) return;
+  if (testActive()) { clearTimeout(S.test.timer); S.test.state = "stopped"; exStatus("开始测量了"); }
+  send({ t: "measure", axes });
+}
+
+// 写入栏的默认值：按这个参数的步长取整
+function suggest(value, p) {
+  return Math.min(p.hi, Math.max(p.lo, Math.round(value / p.step) * p.step)).toFixed(decimalsOf(p.step));
+}
+
+function onMeasure(m) {
+  const was = measuring();
+  S.ms.msg = m;
+  if (m.state === "running") {
+    if (m.group !== null && m.group !== S.group) selectGroup(m.group, false);
+    if (!was) { scope.setLive(true); S.ms.pick = {}; }
+  } else {
+    S.ms.pick = {};
+    for (const [axis, key, , pid, writable, preset] of MSR_ROWS) {
+      const r = m.results[axis];
+      if (writable && r && !r.error) S.ms.pick[pid] = { checked: preset && !r.warn, value: suggest(r[key], S.rows.get(pid).p) };
+    }
+    if (was) {
+      if (m.state === "done") log("info", `测量完成，原始波形存在 ${m.files.join("、")}`);
+      else log("warn", `测量中止：${m.text}`);
+    }
+  }
+  updateArm();
+  renderMeasure();
+}
+
+function renderMeasure() {
+  if (!S.meta) return;
+  const m = S.ms.msg, running = measuring();
+  const start = $("ms-start");
+  start.textContent = running ? "取消" : "开始测量";
+  start.className = running ? "btn ms-start" : "btn primary ms-start";
+  start.disabled = !running && (!S.connected || S.estop || S.spin);
+  start.title = running ? "停掉方波，云台回到开始前的样子" : S.spin ? "先停小陀螺" : "";
+
+  $("ms-progress").hidden = !m;
+  if (m) {
+    $("ms-progress").classList.toggle("bad", m.state === "failed");
+    $("ms-status").textContent = running ? `${m.text}…` : m.state === "done" ? `完成，用时 ${m.elapsed} s` : "中止了，原因见右边";
+    $("ms-bar").style.width = `${running ? m.frac * 100 : 100}%`;
+  }
+
+  const results = m && !running ? m.results : {};
+  const body = $("msr-body");
+  body.replaceChildren();
+  const note = (text) => {
+    const tr = el("tr", "note"), td = el("td", "", text);
+    td.colSpan = 5;
+    tr.append(td);
+    body.append(tr);
+  };
+  const noted = new Set();
+  for (const [axis, key, name, pid, writable] of MSR_ROWS) {
+    const r = results[axis];
+    if (!r) continue;
+    if (!noted.has(axis)) {
+      noted.add(axis);
+      if (r.error) note(`${AXIS_NAME[axis]} 没算出来：${r.error}`);
+      else if (r.warn) note(`${AXIS_NAME[axis]}：${r.warn} 建议重测一次`);
+    }
+    if (r.error) continue;
+    const row = S.rows.get(pid), p = row.p;
+    const tr = el("tr");
+    const car = el("td", "", row.car === null ? "—" : fmtP(row.car, p));
+    car.dataset.car = pid;
+    tr.append(el("td", "", name), el("td", "", r[key].toFixed(p.decimals)), car,
+      el("td", "cfg", row.cfg === null ? "—" : fmtP(row.cfg, p)));
+    const td = el("td", "pick");
+    if (!writable) td.append(el("span", "view", "只看"));
+    else {
+      const pick = S.ms.pick[pid];
+      const box = el("input"), input = el("input");
+      box.type = "checkbox";
+      box.checked = pick.checked;
+      box.onchange = () => { pick.checked = box.checked; updateWrite(); };
+      input.type = "number";
+      input.step = p.step;
+      input.value = pick.value;
+      input.oninput = () => { pick.value = input.value; updateWrite(); };
+      td.append(box, input);
+    }
+    tr.append(td);
+    body.append(tr);
+    if (pid === 0x0208) {
+      note(`pitch 的 J 前馈故意填得比实测小一点：填大了减速段刹过头、停短。这次测出 ${r.J.toFixed(4)}，` +
+        `config.h 里是 ${row.cfg === null ? "—" : fmtP(row.cfg, p)}，要写就改小了再勾。`);
+    }
+  }
+  const has = body.children.length > 0;
+  $("msr-table").hidden = !has;
+  $("msr-actions").hidden = !Object.keys(S.ms.pick).length || running;
+  $("msr-empty").hidden = has || m?.state === "failed";
+  $("msr-empty").textContent = running ? "测量中，结果出来以后显示在这里"
+    : "点「开始测量」，这里给出 J、重力、摩擦，和车上现在、config.h 并排";
+  $("msr-error").hidden = !(m && m.state === "failed");
+  if (m && m.state === "failed") $("msr-error").textContent = `中止：${m.text}`;
+  const what = !m || running ? "" : m.axes.length > 1 ? "两个轴" : AXIS_NAME[m.axes[0]];
+  $("msr-sub").textContent = what ? `${m.at} · ${what}` : "";
+  $("msr-sub").title = m?.files?.length ? `原始波形：\n${m.files.join("\n")}` : "";
+  updateWrite();
+}
+
+function paintMeasureCar(pid) {
+  const td = $("msr-body").querySelector(`td[data-car="${pid}"]`);
+  if (!td) return;
+  const row = S.rows.get(pid);
+  td.textContent = row.car === null ? "—" : fmtP(row.car, row.p);
+}
+
+const picked = () => Object.entries(S.ms.pick).filter(([, k]) => k.checked)
+  .map(([pid, k]) => [S.rows.get(Number(pid)), k.value === "" ? NaN : Number(k.value)]);
+
+function updateWrite() {
+  const items = picked();
+  const bad = items.some(([row, v]) => !Number.isFinite(v) || v < row.p.lo || v > row.p.hi);
+  const b = $("msr-write");
+  b.textContent = `写入车端（${items.length} 项）`;
+  b.disabled = !items.length || bad || !S.connected || measuring();
+  b.title = bad ? "有超出范围的值" : "";
+}
+
+// 和参数面板走同一条路：下发、等车端回读
+function writeMeasured() {
+  for (const [row, v] of picked()) {
+    if (isFrozen(row)) { log("warn", `${label(row)}：车端没有这个参数`); continue; }
+    row.staged = v;
+    row.invalid = false;
+    if (row.dom) row.dom.input.value = fmtP(v, row.p);
+    commit(row);
+  }
+}
+
 // ---------------------------------------------------------------- 连接、状态
 
 function onPorts(list) {
@@ -681,10 +860,9 @@ function onState(m) {
   S.mode = m.mode;
   $("guard").checked = m.guard;
   markSeg($("mode"), m.mode);
-  for (const b of $("mode").children) b.disabled = !m.connected;
   if (m.spin !== S.spin && scope.nowTs() !== null) scope.addMarker(scope.nowTs(), m.spin ? "小陀螺" : "小陀螺停");
   S.spin = m.spin;
-  $("spin").disabled = m.mode !== 2;
+  updateArm();
   $("spin").classList.toggle("on", m.spin);
   const c = $("connect");
   c.textContent = m.connected ? "断开" : "连接";
@@ -704,6 +882,7 @@ function onState(m) {
     S.waveErr = "";
     scope.clear();
     for (const r of S.rows.values()) { r.car = null; if (r.state !== "") r.state = ""; }
+    if (m.connected) S.ms = { msg: null, pick: {} };        // 换了车，上次测的不能往这台上写
   }
   if (!m.connected) {
     S.link = null;
@@ -716,6 +895,13 @@ function onState(m) {
   }
   for (const r of S.rows.values()) paintRow(r);
   updateFoot();
+  renderMeasure();
+}
+
+// 顶栏的使能、小陀螺按钮。测量中只留「无力」可点
+function updateArm() {
+  for (const b of $("mode").children) b.disabled = !S.connected || (measuring() && b.dataset.value !== "0");
+  $("spin").disabled = S.mode !== 2 || measuring();
 }
 
 function onLink(m) {
@@ -908,6 +1094,8 @@ $("csv").onclick = () => {
   download(`rm-tuner-${g?.name ?? "wave"}-${stamp()}.csv`, "\ufeff" + scope.toCSV(), "text/csv");
 };
 $("ex-send").onclick = sendExcite;
+$("ms-start").onclick = startMeasure;
+$("msr-write").onclick = writeMeasured;
 $("ex-amp").addEventListener("input", updateHint);
 $("ex-freq").addEventListener("input", updateHint);
 $("ex-stop").onclick = () => {

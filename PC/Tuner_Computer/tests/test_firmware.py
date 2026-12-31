@@ -26,6 +26,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
+from test_measure import MeasureCase, Rig, hanging_pitch  # noqa: E402
 from test_tuner import wait_until  # noqa: E402
 from tuner import params, protocol as P, sim  # noqa: E402
 from tuner.link import Link  # noqa: E402
@@ -280,8 +281,9 @@ class TestParams(FirmwareCase):
         """闭环时改 Ki，速度环 I 项（通道 7）接得上"""
         b = self.fw()
         self.assertEqual(b.sys(P.SYS_WAVE_START, 1), P.STATUS_OK)
+        self.assertEqual(b.set(0x0207, 0.2)[1], P.STATUS_OK)        # 重力前馈少给一半，停下来时 I 项得扛着剩下的
         self.assertEqual(b.mode(P.MODE_ENCODER), P.STATUS_OK)
-        self.assertEqual(b.excite(1, P.EXCITE_STEP, 2.0, dur=5000), P.STATUS_OK)     # 走一步，停下来时 I 项扛着静摩擦
+        self.assertEqual(b.excite(1, P.EXCITE_STEP, 2.0, dur=5000), P.STATUS_OK)
         b.run(1000)
         before = b.wave()[-1][1][7]
         self.assertGreater(abs(before), 0.1)
@@ -643,6 +645,46 @@ class TestLink(FirmwareCase):
         self.assertTrue(wait_until(lambda: [e for e in of("log") if "复位" in e["text"]], 3.0))    # 波形停了 1 s，自己又去开
         self.assertTrue(wait_until(lambda: of("param", id=0x0104, state="value")))
         self.assertAlmostEqual(of("param", id=0x0104)[-1]["value"], params.config_values()[0x0104], places=6)
+
+
+class TestMeasure(MeasureCase, FirmwareCase):
+    """上位机的「测惯量 / 重力」接真固件，pitch 垂在软限位下面"""
+
+    def hanging(self):
+        car = self.fw(3000).car
+        car.plants = (car.plants[0], hanging_pitch())
+        return car
+
+    def test_pitch_below_limit(self):
+        """两个轴：挪到中间（经 IMU 模式重新锁停住角），打方波录波，挪回去，回到无力"""
+        rig = Rig(self, self.hanging())
+        rig.send(t="measure", axes=["pitch", "yaw"])
+        m = rig.done()
+        self.assertEqual(m["state"], "done", m["text"])
+        self.assertAlmostEqual(m["results"]["yaw"]["J"], 0.034, delta=0.002)
+        self.assertAlmostEqual(m["results"]["pitch"]["gravity"], 0.43, delta=0.04)
+        self.assertAlmostEqual(m["results"]["pitch"]["J"], 0.0098, delta=0.001)
+        self.assertEqual([e[:2] for e in rig.excites],
+                         [(0, P.EXCITE_STOP), (1, P.EXCITE_STEP), (1, P.EXCITE_SQUARE), (0, P.EXCITE_SQUARE),
+                          (0, P.EXCITE_STOP), (1, P.EXCITE_STEP)])
+        self.assertAlmostEqual(rig.excites[1][2], -5.6 + 13.9, delta=0.2)   # 停住角锁在下限，挪到中间
+        self.assertAlmostEqual(rig.excites[-1][2], -13.8 + 5.6, delta=1.0)  # 挪回下限上面一点
+        self.assertEqual(rig.car.currents(), [0.0, 0.0])
+
+    def test_without_imu_and_motor_lost(self):
+        """IMU 没好时经过无力重新锁停住角；录波时电机掉线，中止、不再发"""
+        car = self.hanging()
+        car.imu_valid = False
+        rig = Rig(self, car)
+        rig.send(t="measure", axes=["pitch"])
+        rig.wait_text("录 pitch")
+        car.online[0] = False
+        m = rig.done(5.0)
+        self.assertEqual(m["state"], "failed")
+        self.assertIn("无力", m["text"])
+        sent = len(rig.excites)
+        time.sleep(0.3)
+        self.assertEqual(len(rig.excites), sent)
 
 
 class TestParamsUsb(TestParams):

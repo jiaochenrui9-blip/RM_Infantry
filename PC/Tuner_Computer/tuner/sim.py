@@ -184,7 +184,7 @@ class SimCar:
     PC_TIMEOUT_MS = 500
     STATUS_PERIOD_MS = 50
     REPORT_PERIOD = 5
-    WAVE_PERIOD = 4
+    WAVE_PERIOD = 2
     WAVE_SAMPLES = 5
 
     def __init__(self) -> None:

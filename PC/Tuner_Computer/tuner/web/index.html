@@ -102,38 +102,64 @@
 
       <div class="bottom">
         <div class="panel excite">
-          <div class="panel-title"><span>激励测试</span></div>
-          <div class="form">
-            <label>对象</label><div class="seg" id="ex-axis"></div>
-            <label>波形</label>
-            <div class="row"><div class="seg" id="ex-kind"></div>
-              <label for="ex-amp" class="inline-label">幅值</label><input type="number" id="ex-amp" step="any" list="ex-amps"
-                title="可以直接输，也可以从常用值里选；负数是反方向"><span class="unit" id="ex-unit"></span>
-              <datalist id="ex-amps"></datalist></div>
-            <label for="ex-freq">频率</label>
-            <div class="row"><input type="number" id="ex-freq" step="any" min="0.05"><span class="unit">Hz</span>
-              <label for="ex-dur" class="inline-label">时长</label><input type="number" id="ex-dur" step="100" min="100"><span class="unit">ms</span></div>
+          <div class="panel-title"><div class="seg" id="lab-tabs"></div></div>
+          <div id="ex-pane">
+            <div class="form">
+              <label>对象</label><div class="seg" id="ex-axis"></div>
+              <label>波形</label>
+              <div class="row"><div class="seg" id="ex-kind"></div>
+                <label for="ex-amp" class="inline-label">幅值</label><input type="number" id="ex-amp" step="any" list="ex-amps"
+                  title="可以直接输，也可以从常用值里选；负数是反方向"><span class="unit" id="ex-unit"></span>
+                <datalist id="ex-amps"></datalist></div>
+              <label for="ex-freq">频率</label>
+              <div class="row"><input type="number" id="ex-freq" step="any" min="0.05"><span class="unit">Hz</span>
+                <label for="ex-dur" class="inline-label">时长</label><input type="number" id="ex-dur" step="100" min="100"><span class="unit">ms</span></div>
+            </div>
+            <div class="excite-actions">
+              <button class="btn primary" id="ex-send">发送激励</button>
+              <button class="btn" id="ex-stop">停止</button>
+              <span class="ex-status" id="ex-status"></span>
+            </div>
+            <p class="hint" id="ex-hint"></p>
           </div>
-          <div class="excite-actions">
-            <button class="btn primary" id="ex-send">发送激励</button>
-            <button class="btn" id="ex-stop">停止</button>
-            <span class="ex-status" id="ex-status"></span>
+          <div id="ms-pane" hidden>
+            <div class="ms-pick"><span class="ms-label">测哪个</span><div class="seg" id="ms-axes"></div></div>
+            <div class="excite-actions"><button class="btn primary ms-start" id="ms-start">开始测量</button></div>
+            <div class="ms-progress" id="ms-progress" hidden>
+              <span id="ms-status"></span>
+              <div class="bar"><i id="ms-bar"></i></div>
+            </div>
+            <p class="hint">yaw 会左右转 160°，周围清开。Esc 急停随时中止。</p>
           </div>
-          <p class="hint" id="ex-hint"></p>
         </div>
 
         <div class="panel result">
-          <div class="panel-title">
-            <span>响应分析</span><span class="sub" id="res-title"></span>
-            <div class="grow"></div>
-            <button class="btn ghost small" id="res-redo" disabled>重新分析</button>
+          <div id="res-pane">
+            <div class="panel-title">
+              <span>响应分析</span><span class="sub" id="res-title"></span>
+              <div class="grow"></div>
+              <button class="btn ghost small" id="res-redo" disabled>重新分析</button>
+            </div>
+            <div class="tiles" id="res-tiles" hidden></div>
+            <div class="sweep" id="sweep" hidden>
+              <div class="sweep-head"><span>扫频记录</span><button class="btn ghost small" id="sweep-clear">清空</button></div>
+              <table><thead><tr><th>频率</th><th>增益</th><th>dB</th><th>相位</th></tr></thead><tbody id="sweep-body"></tbody></table>
+            </div>
+            <div class="empty-note" id="res-empty">发一次阶跃或正弦激励，这里给出超调、稳定时间、跟随误差，或者增益和相位</div>
           </div>
-          <div class="tiles" id="res-tiles" hidden></div>
-          <div class="sweep" id="sweep" hidden>
-            <div class="sweep-head"><span>扫频记录</span><button class="btn ghost small" id="sweep-clear">清空</button></div>
-            <table><thead><tr><th>频率</th><th>增益</th><th>dB</th><th>相位</th></tr></thead><tbody id="sweep-body"></tbody></table>
+          <div id="msr-pane" hidden>
+            <div class="panel-title"><span>测量结果</span><span class="sub" id="msr-sub"></span></div>
+            <p class="msr-error" id="msr-error" hidden></p>
+            <table class="msr-table" id="msr-table" hidden>
+              <thead><tr><th>项目</th><th>测出来</th><th>车上现在</th><th>config.h</th><th>写入</th></tr></thead>
+              <tbody id="msr-body"></tbody>
+            </table>
+            <div class="msr-actions" id="msr-actions" hidden>
+              <button class="btn primary" id="msr-write">写入车端</button>
+              <span class="dlg-note">断电丢失；存进固件用「⋯ → 和 config.h 对比」</span>
+            </div>
+            <div class="empty-note" id="msr-empty"></div>
           </div>
-          <div class="empty-note" id="res-empty">发一次阶跃或正弦激励，这里给出超调、稳定时间、跟随误差，或者增益和相位</div>
         </div>
       </div>
     </section>

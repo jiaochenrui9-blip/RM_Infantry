@@ -12,8 +12,8 @@
 #define TUNER_PC_TIMEOUT_MS         500U
 
 /* 下面两个按控制周期数，一个周期约 1 ms */
-#define TUNER_WAVE_PERIOD           4U      /* 隔几个周期采一个波形点，250 Hz 就是每秒 50 帧。500 Hz 的 100 帧在 RSSI −80 dBm 上下时空口发不完：
-                                               实测丢 9%~25%，心跳、应答也跟着堵在车端 */
+#define TUNER_WAVE_PERIOD           2U      /* 隔几个周期采一个波形点，2 是 500 Hz、每秒 100 帧。ESP32 那路在 RSSI −80 dBm 上下时空口
+                                               发不完这么多：实测丢 9%~25%，心跳、应答也跟着堵在车端，那种场合改成 4 */
 #define TUNER_REPORT_PERIOD         5U      /* 读全部参数时隔几个周期发一个：ESP32 一个参数发一个空口包，一口气发它排不下 */
 
 #define TUNER_EXCITE_MAX_HZ         50.0f

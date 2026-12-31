@@ -54,10 +54,11 @@
    1 为完整前馈，0 为关闭；对比有无前馈时改这里。 */
 #define GIMBAL_SPEED_FF_RATIO          1.0f
 /* pitch 重力前馈：pitch 水平时抵消重力需要的电流（A），按 cos(pitch) 缩放。
-   实测：RM-Tuner 给 pitch 发 ±5° 正弦（0.5 Hz、1 Hz 各 10 s），取动得快的那段，同一个角度上往上、往下的电流求平均，
-   动摩擦正好抵消：两次 0.188、0.190 A，编码器角 −9.5° ~ −2° 里每格 0.15~0.21 A。
-   云台上装、拆东西重心就变，要重测：多装一个电池盒时是 0.43 A。 */
-#define GIMBAL_PITCH_GRAVITY_FF        0.19f
+   测法：RM-Tuner 左下角「测惯量 / 重力」给 pitch 打 ±4° 方波，转动中的电流按 cos(编码器角)、转动方向、角加速度三项回归，
+   cos 那项就是重力，几次测出来是 0.43~0.45 A。也可以发 ±5° 正弦（0.5 Hz、1 Hz 各 10 s），同一个角度上往上、往下的电流求平均，动摩擦正好抵消。
+   跟着 pitch 动的部分装、拆东西就要重测：同一台车轻的时候是 0.19 A。
+   填得准不准，来回打方波看不出来：停住时 I 项会反着补，总电流一样。填小了，使能以后的第一下冲得多。 */
+#define GIMBAL_PITCH_GRAVITY_FF        0.43f
 /* pitch 摩擦前馈：按斜坡速度 ramp_dps 的方向给纯开环库仑补偿，不引入反馈、不激发 15 Hz 弹性模态。
    公式：GIMBAL_PITCH_FRICTION_FF × clamp(ramp_dps / GIMBAL_PITCH_FRICTION_BAND_DPS, −1, 1)，填 0 关闭。
    实测动摩擦约 0.33 A（最小单格 0.285 A），按保守比例给并放宽过渡带，避免 50 Hz 鼠标慢推和临停撤力敲响 15 Hz 模态。 */
@@ -81,14 +82,15 @@
 /* 加速度前馈：电流（A）= J × 斜坡的角加速度 / Kt，两个模式都加。斜坡加速、减速要的电流直接给出来；
    没有它时这部分全靠速度环误差产生，速度环 Kp 小，云台在减速段落在斜坡后面，斜坡停了照样冲过头。
    J 是转到电机这一侧的总转动惯量（kg·m²），0 就是不加。估小了补不全，估大了加速时会跑到斜坡前面。
-   yaw：大阶跃里同一转速下加速、减速段的电流差 ÷ 角加速度差 × Kt（摩擦一样，差的只有惯性那份）。
-   云台上装着树莓派和充电宝时算出 0.034~0.035，不装时约 0.021，装、拆东西就要重测。
+   用 RM-Tuner 左下角「测惯量 / 重力」测：同一转速下加速、减速段的电流差 ÷ 角加速度差 × Kt（摩擦一样，差的只有惯性那份）。
+   装、拆东西就要重测。yaw：云台上不装东西时 0.024，装着树莓派和充电宝时 0.034~0.036
+   （IMU、编码器两种模式测出来差 3%）。多填 0.013，加减速时前馈会多给 0.4 A。
    填小了减速段刹不住，实际角跑到斜坡前面，停下时冲过头：实际 0.034、填 0.024 时，80° 阶跃减速段超前 2.2~2.8°，冲 0.8~1.4°。
    J 越大，加速度一换电流跳得越高。
-   pitch：6° 阶跃从加速、减速段的电流差估出约 0.009，填 0：没加摩擦前馈时试过 0.008，往下的阶跃减速段
-   摩擦本来就在刹车，前馈再刹，斜坡走完时离目标还差 0.85° 就停住了；加了摩擦前馈以后没再试。 */
-#define GIMBAL_YAW_INERTIA_KGM2        0.034f
-#define GIMBAL_PITCH_INERTIA_KGM2      0.0f
+   pitch：测出来 0.009~0.010，填得比它小一点。填大了减速段刹过头：摩擦本来就在刹车，前馈再刹，斜坡走完时停短，
+   静摩擦又卡着，要等 I 项攒够才到位。没有摩擦前馈时最明显，J 0.008 时 6° 往下的阶跃停在离目标 0.85° 处。 */
+#define GIMBAL_YAW_INERTIA_KGM2        0.035f
+#define GIMBAL_PITCH_INERTIA_KGM2      0.008f
 
 /* 模式 2 下 yaw 速度环反馈里，底盘自转角速度的低通时间常数，ms（gimbal.c 的 Gimbal_YawRateFeedback）。
    分界频率 = 1000 / (2π × 它)，10 ms 是 16 Hz：比它慢的跟 IMU，比它快的跟电机转速。
@@ -110,19 +112,21 @@
    小陀螺稳转时电流抖到 RMS 1~2 A、峰值 3~4.5 A，停转以后还会接着抖。云台几乎不跟着动，IMU 上看不出来，方波里也没有，
    所以加增益要开着小陀螺看电流。
    松手会甩到另一边：推的时候攒的 I 项，要反着偏一段才放得完。
-   pitch 这组的阶跃结果见 notes.md 的标定记录。 */
+   速度环 Ki 管阶跃的收尾：斜坡走完时云台还差一点，只能靠它攒出过静摩擦的电流。小了就是“先停一下再到位”
+   （yaw 0.30、pitch 0.25 时停顿明显，加到 0.50~0.60 实车好很多）。
+   pitch 的阶跃结果见 notes.md 的标定记录。 */
 #define GIMBAL_YAW_ANGLE_KP            15.0f
 #define GIMBAL_YAW_ANGLE_KI            0.0f
 #define GIMBAL_YAW_ANGLE_KD            0.0f
 #define GIMBAL_YAW_SPEED_KP            0.03f
-#define GIMBAL_YAW_SPEED_KI            0.30f
+#define GIMBAL_YAW_SPEED_KI            0.50f
 #define GIMBAL_YAW_SPEED_KD            0.0f
 
 #define GIMBAL_PITCH_ANGLE_KP          14.0f
 #define GIMBAL_PITCH_ANGLE_KI          0.0f
 #define GIMBAL_PITCH_ANGLE_KD          0.0f
 #define GIMBAL_PITCH_SPEED_KP          0.020f
-#define GIMBAL_PITCH_SPEED_KI          0.25f
+#define GIMBAL_PITCH_SPEED_KI          0.50f
 #define GIMBAL_PITCH_SPEED_KD          0.0f
 
 #endif /* GIMBAL_CONFIG_H */

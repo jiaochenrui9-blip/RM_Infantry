@@ -24,12 +24,15 @@ from . import __version__
 from . import params
 from . import protocol as P
 from .link import Link, SerialTransport, UdpTransport, list_ports
+from .measure import Measure
 from .sim import SimTransport
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
+# 测量中会打断它的操作。切「无力」、急停、断开不挡，它们直接中止测量
+BLOCKED_WHILE_MEASURING = ("param", "mode", "spin", "reset_default", "wave", "excite", "excite_stop")
 
 
 class WsClient:
@@ -167,6 +170,8 @@ class Hub:
         self.car = {}               # 车端报过的参数值，车端说没有的是 None
         self.last_change = None     # 最近一次改参数：{id, old, new, at}
         self.guard = Guard()
+        self.measure = None         # 最近一次「测惯量 / 重力」
+        self.measure_msg = None     # 它发给界面的最后一条消息，页面刷新后补给它
         self.config = params.config_values()
         self.ever_client = False
         self.last_seen = time.monotonic()
@@ -189,6 +194,7 @@ class Hub:
             self.last_seen = time.monotonic()
             link = None if self.clients else self.link
         if link:        # 页面全关了，没有急停按钮了：云台马上无力，不等程序退出。刷新页面也会走到这里
+            self._stop_measure("页面关了")
             link.set_mode(P.MODE_RELAX, auto=True)
 
     def client_count(self) -> int:
@@ -210,11 +216,18 @@ class Hub:
     # ---------------------------------------------------------------- 链路回调（链路线程里调用）
 
     def on_wave(self, ts, group, values) -> None:
+        measure = self.measure
+        if measure:
+            measure.on_wave(ts, group, values)
         with self._wlock:
             self._waves.append((ts, group, values))
 
     def on_event(self, ev: dict) -> None:
         t = ev["t"]
+        if t == "ack" and str(ev.get("req")).startswith("m:"):      # 测量发的请求
+            if self.measure:
+                self.measure.on_ack(ev)
+            return
         if t == "param" and (ev["value"] is not None or ev["state"] == "missing"):
             self.car[ev["id"]] = ev["value"]
         elif t == "car":            # 使能、小陀螺或急停变了
@@ -263,6 +276,7 @@ class Hub:
             reason = self.guard.feed(ts, group, v, limit)
             if reason:
                 self.guard.armed = False
+                self._stop_measure("保护急停了")
                 link.estop()
                 change = self.last_change
                 self.broadcast({"t": "guard", "reason": reason, "change": None if change is None else {
@@ -270,12 +284,27 @@ class Hub:
                     "ago": round(time.monotonic() - change["at"])}})
                 return
 
+    # ---------------------------------------------------------------- 测量
+
+    def measuring(self) -> bool:
+        return self.measure is not None and self.measure.running
+
+    def _stop_measure(self, reason: str) -> None:
+        """立刻中止，不做收尾：云台马上要无力了"""
+        if self.measuring():
+            self.measure.cancel(reason, restore=False)
+
+    def _measure_notify(self, msg: dict) -> None:
+        self.measure_msg = msg
+        self.broadcast(msg)
+
     # ---------------------------------------------------------------- 界面指令
 
     def connect(self, port: str, baud: int, group: int, host: str = "", udp_port: int = 0) -> None:
         """打开串口、UDP 或仿真车，port 是串口号、"udp" 或 "sim"；host、udp_port 只给 UDP 用。
         波形、参数不用在这里要：Link 一听到车端的心跳就会去开、去读"""
         self.disconnect()
+        self.measure = self.measure_msg = None      # 换了车，上次测的不能往这台上写
         if port == "sim":
             transport, text = SimTransport(), "已连接离线仿真车"
         elif port == "udp":
@@ -297,6 +326,9 @@ class Hub:
             link, self.link, self.port = self.link, None, None
         if link is None:
             return
+        self._stop_measure("连接断了")
+        if self.measure:
+            self.measure.join()
         link.close()
         self.broadcast(self._state())
         self.broadcast({"t": "log", "level": "warn" if reason else "info", "text": reason or "已断开"})
@@ -314,6 +346,8 @@ class Hub:
                         client.send_json({"t": "param", "id": pid, "value": value,
                                           "state": "missing" if value is None else "value"})
                 client.send_json({"t": "ports", "list": list_ports()})
+                if self.measure_msg:
+                    client.send_json(self.measure_msg)
             elif t == "ports":
                 client.send_json({"t": "ports", "list": list_ports()})
             elif t == "connect":
@@ -336,6 +370,21 @@ class Hub:
                 self.broadcast(self._state())
             elif link is None:
                 client.send_json({"t": "log", "level": "warn", "text": "还没连接"})
+            elif t == "measure":
+                if not self.measuring():
+                    self.measure = Measure(link, self.car, m["axes"], self._measure_notify)
+                    self.measure.start()
+            elif t == "measure_cancel":
+                if self.measuring():
+                    self.measure.cancel("已取消")
+            elif self.measuring() and t in BLOCKED_WHILE_MEASURING and not (t == "mode" and int(m["mode"]) == P.MODE_RELAX):
+                if t == "excite_stop":
+                    self.measure.cancel("按了停止")
+                elif t == "param":
+                    client.send_json({"t": "param", "id": int(m["id"]), "value": None, "state": "fail",
+                                      "reason": "正在测量，先取消"})
+                else:
+                    client.send_json({"t": "log", "level": "warn", "text": "正在测量，先点「取消」"})
             elif t == "param":
                 pid, value = int(m["id"]), float(m["value"])
                 self.last_change = {"id": pid, "old": self.car.get(pid), "new": value, "at": time.monotonic()}
@@ -343,6 +392,8 @@ class Hub:
             elif t == "get_all":
                 link.get_all()
             elif t == "mode":
+                if int(m["mode"]) == P.MODE_RELAX:
+                    self._stop_measure("切了无力")
                 link.set_mode(int(m["mode"]))
             elif t == "spin":
                 link.set_spin(bool(m["on"]))
@@ -358,6 +409,8 @@ class Hub:
             elif t == "excite_stop":
                 link.excite(int(m["axis"]), P.EXCITE_STOP, 0.0, 0.0, 0, m.get("req"))
             elif t == "estop":
+                if not m.get("release"):
+                    self._stop_measure("急停了")
                 link.estop(release=bool(m.get("release")))
         except Exception as exc:
             client.send_json({"t": "error", "text": f"{t}：{exc}"})

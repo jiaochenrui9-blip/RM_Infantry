@@ -490,6 +490,31 @@ body.udp #baud, body.udp #refresh, body.udp #st-bridge, body.udp #st-peer, body.
 .sweep td, .diff-table td { padding: 4px 6px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
 .sweep td { font-family: var(--mono); }
 
+/* ---------------------------------------------------------------- 测惯量 / 重力 */
+
+.work.measuring { grid-template-rows: minmax(0, 1fr) 292px; }
+.ms-pick { display: flex; align-items: center; gap: 10px; padding: 4px 14px 0; }
+.ms-label { color: var(--muted); font-size: 12px; }
+.ms-start { flex: 1; justify-content: center; }
+.ms-progress { padding: 8px 14px 4px; font-size: 12.5px; color: var(--ink-2); }
+.ms-progress.bad { color: var(--critical); }
+.bar { height: 4px; border-radius: 2px; background: var(--surface-3); margin-top: 5px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s linear; }
+.ms-progress.bad .bar { display: none; }
+
+.msr-table { width: calc(100% - 28px); margin: 0 14px; border-collapse: collapse; font-size: 12px; }
+.msr-table th { color: var(--muted); font-weight: 500; text-align: right; padding: 2px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+.msr-table td { text-align: right; font: 12px var(--mono); padding: 1px 6px; height: 24px; border-bottom: 1px solid var(--grid); }
+.msr-table th:first-child, .msr-table td:first-child { text-align: left; font-family: var(--font); white-space: nowrap; }
+.msr-table td.cfg, .msr-table .view { color: var(--muted); }
+.msr-table .view { font-family: var(--font); }
+.msr-table td.pick { white-space: nowrap; }
+.msr-table input[type="number"] { width: 74px; height: 21px; font-size: 12px; padding: 0 6px; }
+.msr-table input[type="checkbox"] { accent-color: var(--accent); vertical-align: -2px; margin: 0 8px 0 0; }
+.msr-table tr.note td { text-align: left; font: 12px/1.4 var(--font); padding: 3px 8px; white-space: normal; background: color-mix(in srgb, var(--warn) 20%, transparent); }
+.msr-actions { display: flex; align-items: center; gap: 10px; padding: 8px 14px 10px; }
+.msr-error { margin: 0 14px 8px; padding: 5px 9px; border-radius: 6px; font-size: 12px; background: color-mix(in srgb, var(--critical) 14%, transparent); }
+
 /* ---------------------------------------------------------------- 日志、弹窗 */
 
 .logbar {

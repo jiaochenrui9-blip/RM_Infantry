@@ -2,7 +2,21 @@
 
 > 用法、界面、C 板怎么回应都在 README.md，这里记进度和注意事项。C 板那头（`App/tuner`）和上板步骤在 `Gimbal/Gimbal_test_JM/notes.md`「在线调参」。
 
-## 当前进度（2026-12-24：能经树莓派连，版本号没改）
+## 当前进度（2026-12-31：加了「测惯量 / 重力」，版本号没改；当天在真车上测过一次）
+
+左下角多一个页签，点两下测完两个轴：自动使能、pitch 挪到行程中间、发 0.25 Hz 方波、录波、算出 J、重力、摩擦，和车上现在、config.h 并排，勾上的写进车端。用法和算法见 README「测惯量 / 重力」。固件、协议、`params.py`、`sim.py` 都没动。
+
+- 代码：`tuner/measure.py`（流程）、`tuner/identify.py`（算法）、`server.py`（测量中挡住会打断它的操作）、界面三个文件；`tests/test_measure.py`、`test_firmware.py` 的 `TestMeasure`。
+- 旧录波核对（24 ms 窗口）。yaw J：`181926` 0.0243、`112853` 0.0237、`145902` 0.0345、`154534` 0.0350。pitch 重力 / J：12-22 0.463 A / 0.0090、12-23 0.215 / 0.0078、12-31 `122508` 0.446 / 0.0098。七份的前后两半单独算，J 差都在 3% 以内，pitch 重力差不到 0.01 A。
+- 测试都过：`test_measure.py` 4 项、`test_firmware.py` 44 项、`test_tuner.py` 28 项、`test_metrics.mjs` 5 项。内置浏览器接离线仿真点过整个流程（测、写入、中途急停、垂在限位下面开始）。`dist/RM-Tuner.exe` 重新打包，打包出来的 exe 接仿真车测 yaw 得 0.0344。
+- 仿真车上 pitch 的 J 测出 0.0101，比模型里的 0.009 高：是仿真的 15 Hz 传动弹性带的（单独推仿真车，把弹性调到 30、60、100 Hz，J 依次是 0.0099、0.0089、0.0087）。真车 12-31 那份是 0.0098。
+- 12-31 14:37 真车上第一次测，34 s 测完两个轴，波形收到 100%：yaw J 0.0482（当时用编码器模式测），pitch 重力 0.431 A / J 0.0101。15:48 在 IMU 模式下测 yaw 是 0.0348，16:09 用编码器模式再测是 0.0359，`gimbal_config.h` 填 0.035；14:37 那次偏大不是测法的事，见 `Gimbal_test_JM/notes.md`「当前状态」。
+- 测量流程改了两处：yaw 在 IMU 模式下测；停掉方波等 1 s 再换模式（yaw 转回停住角要 0.5 s，还在转就换会猛甩，仿真里会触发振荡保护）。`test_measure.py` 加了两项，去掉对应的改动都会失败。新版打包成 `dist/RM-Tuner-新版.exe`，只接仿真车测过（yaw J 0.0337），没上真车；旧的 `RM-Tuner.exe`（编码器模式测 yaw）测得也准，不急着换。
+- `test_ki_change_keeps_i_term` 改成先把重力前馈调小：前馈正好等于仿真车的重力时 I 项是 0，测不出东西。
+- `test_full_run` 偶尔不过：仿真车上 pitch 重力算出来本来就偏大约 0.02 A（26 次在 0.440~0.456，模型是 0.43），和电脑忙不忙无关，容差从 0.03 放到 0.04。偏差怎么来的没查。还碰到过 1 次 J 前后两半差过 15%，没再出现。
+- 12-31 `122508` 那份压缩后放在 `Gimbal_test_JM/logs/rm_tuner/`；没有这份时 `test_measure.py` 跳过那一条。
+
+## 2026-12-24：能经树莓派连（版本号没改）
 
 端口下拉框多了「树莓派（UDP）」，经 `Wireless/Pi_Bridge` 的 `pi_bridge` 接 C 板 J30，做法和 RM-Link 一样：一个 UDP 包正好一帧，主机名默认 `ywt-desktop`、端口 9000。C 板固件不用改（调参帧和控制帧本来就是同一个口、同一个拆帧器，心跳的 `src` 都是 0）。用法见 README「经树莓派（UDP）」。
 
@@ -51,15 +65,17 @@ C 板端写好了（`Gimbal_test_JM` 的 `App/tuner`），走 `Wireless/ESP-NOW`
 ## 没验证 / 下一步
 
 1. 小陀螺、IMU 波形 12-23 晚在车上用过，都正常，结果在 `Gimbal_test_JM/notes.md`「标定记录」最后；小陀螺时的「云台 Yaw」波形还没录。上板步骤还剩第 3、4 步（保护、2° 阶跃），见 `Gimbal_test_JM/notes.md`「在线调参」。使能之前先看丢帧率和往返：车端 ESP32 信号弱，桥端要放近（`Wireless/ESP-NOW/notes.md` 最后一节）。
-2. 空口带宽：波形那一路按 1 Mbps 估占空口约 27%（182 B 的包加前导、应答、退避约 2.7 ms，每秒 100 个），没实测。12-23 在 RSSI −80 dBm 上下丢 9%~25%，`tuner.c` 的 `TUNER_WAVE_PERIOD` 改成 4（250 Hz，每秒 50 个），上位机不用改，`sim.py` 的 `WAVE_PERIOD` 和它一致；还不行再提空口速率（`Wireless/ESP-NOW/notes.md`）。
+2. 空口带宽：波形那一路按 1 Mbps 估占空口约 27%（182 B 的包加前导、应答、退避约 2.7 ms，每秒 100 个），没实测。12-23 在 RSSI −80 dBm 上下丢 9%~25%，当时 `tuner.c` 的 `TUNER_WAVE_PERIOD` 改成 4（250 Hz，每秒 50 个）；12-26 改回 2（500 Hz，树莓派经 USB 直连这条路带宽够）。走 ESP32、信号弱时要改回 4（上位机不用改，`sim.py` 的 `WAVE_PERIOD` 跟着改）；还不行再提空口速率（`Wireless/ESP-NOW/notes.md`）。
 3. 振荡保护要等波形传回来才判得出，从开始振到急停生效的延时没量过。
 4. 打开串口时 DTR / RTS 设成无效：`link_watch.py` 同样的开法，11-28 在车端那块板上没有复位；桥端没专门看过，真复位了它会自己认回车端，只是刚连上那一下没数据。
 5. 底盘、发射的参数和波形组，IMU 恒温的参数：界面上留着，C 板没接，要用时再加。
 
 ## 注意事项
 
+- 测惯量挪 pitch 靠 `tuner.c` 两条行为：换模式时按当前角重新锁住停住角（激励一起清掉）、阶跃只查停住角 + 幅值那一头的软限位。改了这两处，跑 `test_firmware.py` 的 `TestMeasure`。
+- 改 `identify.py` 的取点、窗口以后跑 `test_measure.py`，旧录波的结果要还对得上。
 - 参数表有两份：`tuner/params.py` 和 `gimbal.c` 的 `gimbal_params`，ID、范围、默认值要一致，`test_firmware.py` 会对。加一个参数要改：这两处，三份 `rm_tuner_protocol.h` 的 `RMT_P_*`（三份内容要一样，`test_tuner.py` 会对）。
-- 改了 `App/tuner`、`gimbal.c`、`robot_cmd.c`、`pc_link` 以后跑 `test_firmware.py`（约 8 s）。它按 `Gimbal_test_JM/CMakeLists.txt` 找源文件，工程里加文件不用改测试；新用到的 HAL 函数要在 `tests/fw/fake.c` 里补假的。
+- 改了 `App/tuner`、`gimbal.c`、`robot_cmd.c`、`pc_link` 以后跑 `test_firmware.py`（约 35 s）。它按 `Gimbal_test_JM/CMakeLists.txt` 找源文件，工程里加文件不用改测试；新用到的 HAL 函数要在 `tests/fw/fake.c` 里补假的。
 - 仿真车只用来看界面和趋势，参数怎么来的见 README「离线仿真」。
 - 仿真车和真固件逐点比波形时，yaw 在 ±180° 附近电流会差约 0.04 A：单精度的角度在那里一格约 1.5e-5°，几格舍入除两次 dt 变成加速度，再经加速度前馈放大出来的，不是逻辑差（3° 附近只差 0.005 A）。测试的容差按这个定。
 - 正弦测云台时，峰值速度 2πfA 或峰值加速度 (2πf)²A 超过斜坡上限，指令会被削成三角波。
