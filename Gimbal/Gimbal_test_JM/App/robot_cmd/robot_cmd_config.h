@@ -8,7 +8,8 @@
 #define ROBOT_CMD_FRICTION_RPM      5000
 #define ROBOT_CMD_FEEDER_RPM        1000
 
-/* 上位机目标的两级低通，每一级的时间常数，ms。越大越平，越不跟手 */
-#define ROBOT_CMD_TARGET_TAU_MS     15.0f
+/* 上位机目标的两级低通，每一级的时间常数，ms。越大越平，越不跟手。
+   要和 RM-Link 的发送频率 100 Hz 配着用：仿真里匀速跟 90 °/s 时，50 Hz 发送的电流波动是 100 Hz 的约 3 倍 */
+#define ROBOT_CMD_TARGET_TAU_MS     10.0f
 
 #endif /* ROBOT_CMD_CONFIG_H */

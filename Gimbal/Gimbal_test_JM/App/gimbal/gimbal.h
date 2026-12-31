@@ -42,6 +42,12 @@ HAL_StatusTypeDef Gimbal_Init(JM_Manager_t *yaw_bus, JM_Manager_t *pitch_bus);
 /* 每 1 ms 在 Gimbal_GetFeedback、Gimbal_Update 之前调，传 INS_GetFeedback 的结果。
    valid 为 0 时不许进 IMU 模式；IMU 模式中变 0 → 无力并锁住，指令给一次 RELAX 才解除。 */
 void Gimbal_SetImu(const InsFeedback_t *imu);
+/* 底盘板经板间帧发来的自转角速度（°/s，俯视逆时针为正），和 Gimbal_SetImu 一样在 Gimbal_Update 之前调；
+   valid 为 0 表示超时没收到。用在 IMU 模式 yaw 的速度环反馈里：
+     底盘自转 = Math_LowPass(底盘自转 + 陀螺增量, IMU 角速度 − 电机转速, k)
+   valid 时增量 = 这次陀螺 − 上次用的陀螺、时间常数 50 ms；不 valid 时增量 0、时间常数 GIMBAL_YAW_CHASSIS_TAU_MS，
+   就是不用底盘陀螺的算法，切换时不跳。重新 valid 的第一拍增量按 0 算。 */
+void Gimbal_SetChassisRate(float wz_dps, uint8_t valid);
 void Gimbal_SetCmd(const GimbalCmd_t *cmd);
 /* 每 1 ms 调一次：读反馈 → 定模式 → 串级 PID → 设置电流。发 CAN 帧由 robot.c 统一做。 */
 void Gimbal_Update(uint32_t now_tick);

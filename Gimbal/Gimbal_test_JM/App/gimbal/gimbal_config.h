@@ -34,7 +34,7 @@
 #define GIMBAL_YAW_MIN_DEG             (-180.0f)
 #define GIMBAL_YAW_MAX_DEG             (180.0f)  /* 360° 转时写 -180 / 180 就是不限位 */
 #define GIMBAL_PITCH_MIN_DEG           (-13.9f)
-#define GIMBAL_PITCH_MAX_DEG           (2.7f)
+#define GIMBAL_PITCH_MAX_DEG           (5.7f)
 
 /* 电流限幅（A，JM 的 Iq），限的是 PID 加前馈的总电流，两个轴共用。RS02 本体输出轴约 0.81 N·m/A，手册额定 7 A、6 N·m；空载起转约 0.3 A。
    手推云台时能顶住的最大力就是它：3 A 约 2.4 N·m，实测手一推就顶满，再偏多少只看推多久（6~46°）；5.5 A 约 4.5 N·m。
